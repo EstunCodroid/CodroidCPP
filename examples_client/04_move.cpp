@@ -53,8 +53,8 @@ int main() {
     // -------------------------------------------------------------------------
     // 连接（TCP 9001 + 切远程 + CRI 推送 + 上电）
     // -------------------------------------------------------------------------
-    const std::string robot_ip = "192.168.8.136";
-    const std::string local_ip = "192.168.8.150";
+    const std::string robot_ip = "192.168.1.136";
+    const std::string local_ip = "192.168.1.151";
 
     Codroid::CodroidClient robot;
     if (!robot.ConnectRemoteAndSwitchOn(robot_ip, 9001, local_ip)) {
@@ -63,7 +63,7 @@ int main() {
     }
 
     print_result("SetAutoMoveRate", robot.SetAutoMoveRate(40, robot.NextRequestId()));
-    print_result("StopRobotMove", robot.StopRobotMove(robot.NextRequestId()));
+    print_result("StopRobotMove", robot.StopRobotMove(0, robot.NextRequestId()));
     wait_motion_hint();
 
     // -------------------------------------------------------------------------
@@ -133,7 +133,7 @@ int main() {
     wait_motion_hint();
     wait_motion_hint();
     wait_motion_hint();
-    print_result("StopRobotMove", robot.StopRobotMove(robot.NextRequestId()));
+    print_result("StopRobotMove", robot.StopRobotMove(0, robot.NextRequestId()));
     robot.Disconnect();
 
     std::cout << "Done.\n";

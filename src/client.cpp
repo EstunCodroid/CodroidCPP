@@ -135,6 +135,12 @@ ClientRobotFrame parse_client_frame(const nlohmann::json& j) {
     return e;
 }
 
+std::optional<ClientRobotFrame> to_client_frame_optional(const Response& r) {
+    if (!r.error_msg.empty() || !r.db.is_object())
+        return std::nullopt;
+    return parse_client_frame(r.db);
+}
+
 ClientRobotPayload parse_client_payload(const nlohmann::json& j) {
     ClientRobotPayload e;
     auto num = [](const nlohmann::json& v, double fb) {
@@ -285,6 +291,165 @@ void wait_until_settled(CodroidController& ctrl,
     throw std::runtime_error(op_name + " wait timed out (" + std::to_string(opts.timeout_s)
                              + "s). Last state: InMotion=" + std::to_string(tail.in_motion)
                              + ", jp=[" + jp_str + "]");
+}
+
+// --- Force control helpers (力控工艺包 action 指令) ---
+
+double force_value_num(const nlohmann::json& v, double fallback) {
+    if (v.is_number_integer()) return static_cast<double>(v.get<int64_t>());
+    if (v.is_number_unsigned()) return static_cast<double>(v.get<uint64_t>());
+    if (v.is_number_float()) return v.get<double>();
+    if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
+    return fallback;
+}
+
+int force_value_int(const nlohmann::json& v, int fallback) {
+    if (v.is_number_integer()) return static_cast<int>(v.get<int64_t>());
+    if (v.is_number_unsigned()) return static_cast<int>(v.get<uint64_t>());
+    if (v.is_number_float()) return static_cast<int>(v.get<double>());
+    if (v.is_boolean()) return v.get<bool>() ? 1 : 0;
+    return fallback;
+}
+
+double force_json_num(const nlohmann::json& j, const char* key, double fallback) {
+    if (!j.is_object() || !j.contains(key)) return fallback;
+    return force_value_num(j.at(key), fallback);
+}
+
+int force_json_int(const nlohmann::json& j, const char* key, int fallback) {
+    if (!j.is_object() || !j.contains(key)) return fallback;
+    return force_value_int(j.at(key), fallback);
+}
+
+bool force_json_bool(const nlohmann::json& j, const char* key, bool fallback) {
+    if (!j.is_object() || !j.contains(key)) return fallback;
+    const auto& v = j.at(key);
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number()) return force_value_num(v, 0.0) != 0.0;
+    return fallback;
+}
+
+std::string force_json_string(const nlohmann::json& j, const char* key, const std::string& fallback = {}) {
+    if (!j.is_object() || !j.contains(key)) return fallback;
+    const auto& v = j.at(key);
+    return v.is_string() ? v.get<std::string>() : fallback;
+}
+
+nlohmann::json force_vec6_json(const ForceVector6& v) {
+    return nlohmann::json::array({v[0], v[1], v[2], v[3], v[4], v[5]});
+}
+
+nlohmann::json force_vec3_json(const std::array<double, 3>& v) {
+    return nlohmann::json::array({v[0], v[1], v[2]});
+}
+
+nlohmann::json force_axis_modes_json(const ForceAxisModes& modes) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto mode : modes)
+        arr.push_back(static_cast<int>(mode));
+    return arr;
+}
+
+bool force_parse_vec6(const nlohmann::json& db, const char* key, ForceVector6& out) {
+    if (!db.is_object() || !db.contains(key)) return false;
+    const auto& arr = db.at(key);
+    if (!arr.is_array() || arr.size() < 6) return false;
+    ForceVector6 parsed{};
+    for (size_t i = 0; i < 6; ++i) {
+        if (!arr[i].is_number()) return false;
+        parsed[i] = force_value_num(arr[i], 0.0);
+    }
+    out = parsed;
+    return true;
+}
+
+bool force_parse_axis_modes(const nlohmann::json& db, const char* key, ForceAxisModes& out) {
+    if (!db.is_object() || !db.contains(key)) return false;
+    const auto& arr = db.at(key);
+    if (!arr.is_array() || arr.size() < 6) return false;
+    ForceAxisModes parsed{};
+    for (size_t i = 0; i < 6; ++i) {
+        if (!arr[i].is_number()) return false;
+        parsed[i] = static_cast<ForceAxisMode>(force_value_int(arr[i], 0));
+    }
+    out = parsed;
+    return true;
+}
+
+nlohmann::json force_param_table_json(const ForceParamTable& table) {
+    nlohmann::json db = nlohmann::json::object();
+    if (table.axis_mode) db["axisMode"] = force_axis_modes_json(*table.axis_mode);
+    if (table.stiffness) db["stiffness"] = force_vec6_json(*table.stiffness);
+    if (table.desired_force) db["desiredForce"] = force_vec6_json(*table.desired_force);
+    return db;
+}
+
+const char* force_pattern_type_name(ForceSearchPatternType type) {
+    switch (type) {
+    case ForceSearchPatternType::Lissajous: return "lissajous";
+    case ForceSearchPatternType::Spiral: return "spiral";
+    case ForceSearchPatternType::Sine: return "sine";
+    }
+    return "lissajous";
+}
+
+nlohmann::json force_sine_pattern_json(const ForceSineAxisPattern& sine) {
+    nlohmann::json db = nlohmann::json::object();
+    if (sine.amplitude_slope) db["amplitudeSlope"] = *sine.amplitude_slope;
+    if (sine.amplitude_offset) db["amplitudeOffset"] = *sine.amplitude_offset;
+    if (sine.max_amplitude) db["maxAmplitude"] = *sine.max_amplitude;
+    if (sine.freq_hz) db["freqHz"] = *sine.freq_hz;
+    if (sine.phase_deg) db["phaseDeg"] = *sine.phase_deg;
+    return db;
+}
+
+nlohmann::json force_search_pattern_json(const ForceSearchPattern& pattern) {
+    nlohmann::json db = nlohmann::json::object();
+    db["type"] = force_pattern_type_name(pattern.type);
+    switch (pattern.type) {
+    case ForceSearchPatternType::Lissajous:
+        if (pattern.amplitude) db["amplitude"] = *pattern.amplitude;
+        if (pattern.freq_hz) db["freqHz"] = *pattern.freq_hz;
+        if (pattern.period) db["period"] = *pattern.period;
+        break;
+    case ForceSearchPatternType::Spiral:
+        if (pattern.amplitude_step_per_rev) db["amplitudeStepPerRev"] = *pattern.amplitude_step_per_rev;
+        if (pattern.freq_hz) db["freqHz"] = *pattern.freq_hz;
+        if (pattern.max_amplitude) db["maxAmplitude"] = *pattern.max_amplitude;
+        if (pattern.sweep) db["sweep"] = *pattern.sweep;
+        break;
+    case ForceSearchPatternType::Sine:
+        if (pattern.u) db["u"] = force_sine_pattern_json(*pattern.u);
+        if (pattern.v) db["v"] = force_sine_pattern_json(*pattern.v);
+        break;
+    }
+    return db;
+}
+
+nlohmann::json force_switch_db(const std::optional<int>& switch_time_ms) {
+    nlohmann::json db = nlohmann::json::object();
+    if (switch_time_ms) {
+        if (*switch_time_ms < 0)
+            throw std::invalid_argument("force control: switchTimeMs must be >= 0");
+        db["switchTimeMs"] = *switch_time_ms;
+    }
+    return db;
+}
+
+/** 将 `db.success == false` 映射到 `CommandResult::error_msg`，并按 `throw_on_error` 决定是否抛异常。 */
+CommandResult force_result(const Response& r, bool throw_on_error) {
+    CommandResult out = to_client_result(r);
+    if (out.error_msg.empty() && r.db.is_object()) {
+        const auto& db = r.db;
+        const bool success = force_json_bool(db, "success", true);
+        if (!success) {
+            const std::string msg = force_json_string(db, "msg");
+            out.error_msg = msg.empty() ? "force control command rejected (success=false)" : msg;
+        }
+    }
+    if (throw_on_error && !out.error_msg.empty())
+        throw CodroidCommandException(out.id, out.ty, out.error_msg, out.raw_json);
+    return out;
 }
 
 } // namespace
@@ -502,7 +667,9 @@ CommandResult CodroidClient::PauseRobotMotion(int id) { return to_client_result(
 
 CommandResult CodroidClient::ResumeRobotMotion(int id) { return to_client_result(impl_->controller.resumeMove(id)); }
 
-CommandResult CodroidClient::StopRobotMove(int id) { return to_client_result(impl_->controller.stopMove(id)); }
+CommandResult CodroidClient::StopRobotMove(int time, int id) {
+    return to_client_result(impl_->controller.stopMove(time, id));
+}
 
 CommandResult CodroidClient::StartCriDataPush(const std::string& udpIp, int udpPort, int id) {
     return to_client_result(impl_->controller.startDataPush(udpIp, udpPort, 100, id, true));
@@ -556,6 +723,325 @@ ClientPublishSubscription CodroidClient::SubscribePublishTopic(
         },
         tc_milliseconds);
     return ClientPublishSubscription(std::make_unique<ClientPublishSubscription::Impl>(std::move(sub)));
+}
+
+// --- 25. 力控（力控工艺包 action 指令）---
+
+ClientForceCalibrationResult CodroidClient::ForceCtrlZeroCalibration(int calibrationTimeMs, int id) {
+    if (calibrationTimeMs <= 0)
+        throw std::invalid_argument("ForceCtrlZeroCalibration: calibrationTimeMs must be > 0");
+
+    nlohmann::json db = nlohmann::json::object();
+    db["calibrationTimeMs"] = calibrationTimeMs;
+    // 校准为长耗时指令：在校准时长的基础上额外放宽 5 s 等待。
+    Response r = impl_->controller.sendActionCommand("forceCtrlZeroCalibration", db, id,
+                                                     calibrationTimeMs + 5000);
+
+    ClientForceCalibrationResult out;
+    if (!r.error_msg.empty()) {
+        out.msg = r.error_msg;
+        if (ThrowOnCommandError())
+            throw CodroidCommandException(r.id, r.ty, r.error_msg, r.raw_json);
+        return out;
+    }
+    out.success = force_json_bool(r.db, "success", true);
+    out.msg = force_json_string(r.db, "msg");
+    if (!out.success && out.msg.empty())
+        out.msg = "forceCtrlZeroCalibration failed";
+    out.has_ext_wrench_after_tare = force_parse_vec6(r.db, "extWrenchAfterTare", out.ext_wrench_after_tare);
+    if (ThrowOnCommandError() && !out.success)
+        throw CodroidCommandException(r.id, r.ty, out.msg, r.raw_json);
+    return out;
+}
+
+CommandResult CodroidClient::InitForceCtrl(const ForceCtrlInitParams& params, int id) {
+    if (params.frame == ForceFrame::User && !params.user_frame_rpy)
+        throw std::invalid_argument("InitForceCtrl: user_frame_rpy is required when frame == User");
+    if (params.frame != ForceFrame::User && params.user_frame_rpy)
+        throw std::invalid_argument("InitForceCtrl: user_frame_rpy is only valid when frame == User");
+
+    nlohmann::json db = nlohmann::json::object();
+    db["frame"] = static_cast<int>(params.frame);
+    if (params.user_frame_rpy)
+        db["userFrameRpy"] = force_vec3_json(*params.user_frame_rpy);
+    if (params.damping)
+        db["damping"] = force_vec6_json(*params.damping);
+    return force_result(impl_->controller.sendActionCommand("initForceCtrl", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::InitCompliance(const ForceComplianceParams& params, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    db["axisMode"] = force_axis_modes_json(params.axis_mode);
+    if (params.stiffness)
+        db["stiffness"] = force_vec6_json(*params.stiffness);
+    return force_result(impl_->controller.sendActionCommand("initCompliance", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::InitConstForce(const ForceConstForceParams& params, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    db["axisMode"] = force_axis_modes_json(params.axis_mode);
+    db["desiredForce"] = force_vec6_json(params.desired_force);
+    if (params.stiffness)
+        db["stiffness"] = force_vec6_json(*params.stiffness);
+    if (params.modulation_freq_hz)
+        db["modulationFreqHz"] = force_vec6_json(*params.modulation_freq_hz);
+    if (params.modulation_amplitude)
+        db["modulationAmplitude"] = force_vec6_json(*params.modulation_amplitude);
+    return force_result(impl_->controller.sendActionCommand("initConstForce", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::InitContact(const ForceContactParams& params, int id) {
+    if (params.contact_axis < 0 || params.contact_axis > 2)
+        throw std::invalid_argument("InitContact: contact_axis must be 0, 1 or 2");
+
+    nlohmann::json db = nlohmann::json::object();
+    db["contactAxis"] = params.contact_axis;
+    db["contactForce"] = params.contact_force;
+    if (params.axis_mode)
+        db["axisMode"] = force_axis_modes_json(*params.axis_mode);
+    if (params.stiffness)
+        db["stiffness"] = force_vec6_json(*params.stiffness);
+    if (params.max_travel)
+        db["maxTravel"] = *params.max_travel;
+    if (params.timeout_ms)
+        db["timeoutMs"] = *params.timeout_ms;
+    if (params.contacted)
+        db["contacted"] = force_param_table_json(*params.contacted);
+    return force_result(impl_->controller.sendActionCommand("initContact", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::InitForceSearch(const ForceSearchParams& params, int id) {
+    if (params.hole_axis < 0 || params.hole_axis > 2)
+        throw std::invalid_argument("InitForceSearch: hole_axis must be 0, 1 or 2");
+
+    nlohmann::json db = nlohmann::json::object();
+    db["holeAxis"] = params.hole_axis;
+    db["pressForce"] = params.press_force;
+    if (params.axis_mode)
+        db["axisMode"] = force_axis_modes_json(*params.axis_mode);
+    if (params.stiffness)
+        db["stiffness"] = force_vec6_json(*params.stiffness);
+    if (params.sink_depth)
+        db["sinkDepth"] = *params.sink_depth;
+    if (params.radial_gap)
+        db["radialGap"] = *params.radial_gap;
+    if (params.radial_window_ms)
+        db["radialWindowMs"] = *params.radial_window_ms;
+    if (params.timeout_ms)
+        db["timeoutMs"] = *params.timeout_ms;
+    if (params.orient_search_axis)
+        db["orientSearchAxis"] = *params.orient_search_axis;
+    if (params.orient_search_amp)
+        db["orientSearchAmp"] = *params.orient_search_amp;
+    if (params.orient_search_freq)
+        db["orientSearchFreq"] = *params.orient_search_freq;
+    if (params.search_pattern)
+        db["searchPattern"] = force_search_pattern_json(*params.search_pattern);
+    if (params.found)
+        db["found"] = force_param_table_json(*params.found);
+    return force_result(impl_->controller.sendActionCommand("initForceSearch", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::EnableCompliance(std::optional<int> switchTimeMs, int id) {
+    return force_result(impl_->controller.sendActionCommand("enableCompliance", force_switch_db(switchTimeMs), id),
+                        ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::EnableConstForce(std::optional<int> switchTimeMs, int id) {
+    return force_result(impl_->controller.sendActionCommand("enableConstForce", force_switch_db(switchTimeMs), id),
+                        ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::EnableContact(std::optional<int> switchTimeMs, int id) {
+    return force_result(impl_->controller.sendActionCommand("enableContact", force_switch_db(switchTimeMs), id),
+                        ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::EnableForceSearch(std::optional<int> switchTimeMs, int id) {
+    return force_result(impl_->controller.sendActionCommand("enableForceSearch", force_switch_db(switchTimeMs), id),
+                        ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::StopForceCtrl(int smoothTimeMs, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    if (smoothTimeMs >= 0)
+        db["smoothTimeMs"] = smoothTimeMs;
+    return force_result(impl_->controller.sendActionCommand("stopForceCtrl", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::TuneForceParams(const ForceTuneParams& params, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    if (params.stiffness)
+        db["stiffness"] = force_vec6_json(*params.stiffness);
+    if (params.damping)
+        db["damping"] = force_vec6_json(*params.damping);
+    if (params.desired_force)
+        db["desiredForce"] = force_vec6_json(*params.desired_force);
+    if (params.switch_time_ms) {
+        if (*params.switch_time_ms < 0)
+            throw std::invalid_argument("TuneForceParams: switch_time_ms must be >= 0");
+        db["switchTimeMs"] = *params.switch_time_ms;
+    }
+    return force_result(impl_->controller.sendActionCommand("tuneForceParams", db, id), ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::SetOverforceProtection(const ForceOverforceProtectionParams& params, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    if (params.enable)
+        db["enable"] = *params.enable;
+    if (params.force_threshold)
+        db["forceThreshold"] = force_vec6_json(*params.force_threshold);
+    if (params.hold_ms)
+        db["holdMs"] = *params.hold_ms;
+    return force_result(impl_->controller.sendActionCommand("setOverforceProtection", db, id),
+                        ThrowOnCommandError());
+}
+
+CommandResult CodroidClient::SetForceDataHealth(const ForceDataHealthParams& params, int id) {
+    nlohmann::json db = nlohmann::json::object();
+    if (params.enable)
+        db["enable"] = *params.enable;
+    if (params.timeout_ms)
+        db["timeoutMs"] = *params.timeout_ms;
+    if (params.max_packet_loss_ratio)
+        db["maxPacketLossRatio"] = *params.max_packet_loss_ratio;
+    if (params.packet_loss_window)
+        db["packetLossWindow"] = *params.packet_loss_window;
+    if (params.force_saturation)
+        db["forceSaturation"] = *params.force_saturation;
+    if (params.torque_saturation)
+        db["torqueSaturation"] = *params.torque_saturation;
+    return force_result(impl_->controller.sendActionCommand("setForceDataHealth", db, id), ThrowOnCommandError());
+}
+
+ClientForceControlState CodroidClient::GetForceState(int id) {
+    Response r = impl_->controller.sendActionCommand("getForceState", nlohmann::json::object(), id);
+    ClientForceControlState out;
+    if (!r.error_msg.empty()) {
+        out.msg = r.error_msg;
+        if (ThrowOnCommandError())
+            throw CodroidCommandException(r.id, r.ty, r.error_msg, r.raw_json);
+        return out;
+    }
+    out.success = force_json_bool(r.db, "success", true);
+    out.msg = force_json_string(r.db, "msg");
+    if (!out.success)
+        return out;
+
+    const auto& db = r.db;
+    out.inited = force_json_bool(db, "inited", false);
+    out.inited_mode_mask = static_cast<uint32_t>(force_json_int(db, "initedModeMask", 0));
+    out.enabled = force_json_bool(db, "enabled", false);
+    out.state = static_cast<ForceSessionState>(force_json_int(db, "state", 0));
+    out.mode = static_cast<ForceMode>(force_json_int(db, "mode", 0));
+    out.error_flags = static_cast<unsigned>(force_json_int(db, "errorFlags", 0));
+    out.last_error = force_json_int(db, "lastError", 0);
+    out.is_switching = force_json_bool(db, "isSwitching", false);
+    force_parse_axis_modes(db, "axisMode", out.axis_mode);
+    out.valid = force_json_bool(db, "valid", false);
+    out.health = static_cast<ForceHealth>(force_json_int(db, "health", 0));
+    out.is_overforce = force_json_bool(db, "isOverforce", false);
+    out.is_contact = force_json_bool(db, "isContact", false);
+    out.contact_state = force_json_int(db, "contactState", -1);
+    out.is_found = force_json_bool(db, "isFound", false);
+    out.search_state = force_json_int(db, "searchState", -1);
+    force_parse_vec6(db, "wrenchTcp", out.wrench_tcp);
+    force_parse_vec6(db, "wrenchBase", out.wrench_base);
+    force_parse_vec6(db, "desiredWrench", out.desired_wrench);
+    force_parse_vec6(db, "trackError", out.track_error);
+    force_parse_vec6(db, "deltaPose", out.delta_pose);
+    return out;
+}
+
+ClientContactState CodroidClient::GetContactState(int id) {
+    Response r = impl_->controller.sendActionCommand("getContactState", nlohmann::json::object(), id);
+    ClientContactState out;
+    if (!r.error_msg.empty()) {
+        out.msg = r.error_msg;
+        if (ThrowOnCommandError())
+            throw CodroidCommandException(r.id, r.ty, r.error_msg, r.raw_json);
+        return out;
+    }
+    out.success = force_json_bool(r.db, "success", true);
+    out.msg = force_json_string(r.db, "msg");
+    out.contact_state = force_json_int(r.db, "contactState", -1);
+    out.is_contact = force_json_bool(r.db, "isContact", out.contact_state == 0);
+    out.contact_axis = force_json_int(r.db, "contactAxis", -1);
+    out.travel = force_json_num(r.db, "travel", 0.0);
+    out.has_contact_pose = force_parse_vec6(r.db, "contactPose", out.contact_pose);
+    return out;
+}
+
+ClientForceSearchState CodroidClient::GetForceSearchState(int id) {
+    Response r = impl_->controller.sendActionCommand("getForceSearchState", nlohmann::json::object(), id);
+    ClientForceSearchState out;
+    if (!r.error_msg.empty()) {
+        out.msg = r.error_msg;
+        if (ThrowOnCommandError())
+            throw CodroidCommandException(r.id, r.ty, r.error_msg, r.raw_json);
+        return out;
+    }
+    out.success = force_json_bool(r.db, "success", true);
+    out.msg = force_json_string(r.db, "msg");
+    out.search_state = force_json_int(r.db, "searchState", -1);
+    out.is_found = force_json_bool(r.db, "isFound", out.search_state == 0);
+    out.hole_axis = force_json_int(r.db, "holeAxis", -1);
+    out.sink_depth = force_json_num(r.db, "sinkDepth", 0.0);
+    out.radial_displacement = force_json_num(r.db, "radialDisplacement", 0.0);
+    out.has_found_pose = force_parse_vec6(r.db, "foundPose", out.found_pose);
+    return out;
+}
+
+int CodroidClient::DoContact(double timeout_s, double poll_interval_s) {
+    if (timeout_s <= 0.0)
+        throw std::invalid_argument("DoContact: timeout_s must be > 0");
+    if (poll_interval_s <= 0.0)
+        throw std::invalid_argument("DoContact: poll_interval_s must be > 0");
+
+    CommandResult enabled = EnableContact(std::nullopt, NextRequestId());
+    if (!enabled.Ok())
+        throw CodroidException("DoContact: enableContact failed: " + enabled.error_msg);
+
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(timeout_s)) {
+        ClientForceControlState st = GetForceState(NextRequestId());
+        if (!st.success)
+            throw CodroidException("DoContact: getForceState failed: " + st.msg);
+        if (st.contact_state == 0 || st.contact_state == -2)
+            return st.contact_state;
+        if (st.state == ForceSessionState::Error &&
+            HasForceErrorFlag(st.error_flags, ForceErrorFlags::Overforce))
+            throw CodroidException("DoContact: overforce detected (errorFlags="
+                                   + std::to_string(st.error_flags) + ")");
+        std::this_thread::sleep_for(std::chrono::duration<double>(poll_interval_s));
+    }
+    throw CodroidException("DoContact: timed out after " + std::to_string(timeout_s) + " s");
+}
+
+int CodroidClient::DoForceSearch(double timeout_s, double poll_interval_s) {
+    if (timeout_s <= 0.0)
+        throw std::invalid_argument("DoForceSearch: timeout_s must be > 0");
+    if (poll_interval_s <= 0.0)
+        throw std::invalid_argument("DoForceSearch: poll_interval_s must be > 0");
+
+    CommandResult enabled = EnableForceSearch(std::nullopt, NextRequestId());
+    if (!enabled.Ok())
+        throw CodroidException("DoForceSearch: enableForceSearch failed: " + enabled.error_msg);
+
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::duration<double>(timeout_s)) {
+        ClientForceControlState st = GetForceState(NextRequestId());
+        if (!st.success)
+            throw CodroidException("DoForceSearch: getForceState failed: " + st.msg);
+        if (st.search_state == 0 || st.search_state == -2)
+            return st.search_state;
+        if (st.state == ForceSessionState::Error &&
+            HasForceErrorFlag(st.error_flags, ForceErrorFlags::Overforce))
+            throw CodroidException("DoForceSearch: overforce detected (errorFlags="
+                                   + std::to_string(st.error_flags) + ")");
+        std::this_thread::sleep_for(std::chrono::duration<double>(poll_interval_s));
+    }
+    throw CodroidException("DoForceSearch: timed out after " + std::to_string(timeout_s) + " s");
 }
 
 void CodroidClient::SetThrowOnCommandError(bool enable) {
@@ -847,6 +1333,14 @@ CartesianPoint CodroidClient::CposToCposPose(const CartesianPoint& cp,
     return out;
 }
 
+// --- 10.5 关节偏移计算 ---
+
+std::vector<double> CodroidClient::CalculateRelativeJointPose(const std::vector<double>& jp,
+                                                              const std::vector<double>& offset,
+                                                              int id) {
+    return impl_->controller.calculateRelativeJointPose(jp, offset, id);
+}
+
 // --- 14. 寄存器扩展 ---
 
 CommandResult CodroidClient::SetExtendArrayType(int index, ExtendArrayType type, int id) {
@@ -874,6 +1368,43 @@ CommandResult CodroidClient::SaveUserCoordinateFrames(const std::vector<ClientRo
         internal.push_back(std::move(e));
     }
     return to_client_result(impl_->controller.saveUserCoordinateFrames(internal, id));
+}
+
+// --- 19.8 查询 / 标定（协议 2.2.9）---
+
+std::optional<ClientRobotFrame> CodroidClient::GetCurrentTool(int id) {
+    return to_client_frame_optional(impl_->controller.getCurrentTool(id));
+}
+
+std::optional<ClientRobotFrame> CodroidClient::GetFlangePosition(int id) {
+    return to_client_frame_optional(impl_->controller.getFlangePosition(id));
+}
+
+CommandResult CodroidClient::SetCurrentCoordinateId(int coordinateId, int id) {
+    return to_client_result(impl_->controller.setCurrentCoordinateId(coordinateId, id));
+}
+
+std::optional<ClientRobotFrame> CodroidClient::ToolCalibrationFourPoint(
+    const std::vector<ClientRobotFrame>& points, int id) {
+    std::vector<RobotFrameEntry> internal;
+    internal.reserve(points.size());
+    for (const auto& p : points)
+        internal.push_back(to_internal_frame(p));
+    return to_client_frame_optional(impl_->controller.calibrateToolFourPoint(internal, id));
+}
+
+std::optional<ClientRobotFrame> CodroidClient::ToolCalibrationOnePoint(
+    const ClientRobotFrame& point, int id) {
+    return to_client_frame_optional(impl_->controller.calibrateToolOnePoint(to_internal_frame(point), id));
+}
+
+std::optional<ClientRobotFrame> CodroidClient::CoordinateCalibration(
+    const std::vector<ClientRobotFrame>& points, int id) {
+    std::vector<RobotFrameEntry> internal;
+    internal.reserve(points.size());
+    for (const auto& p : points)
+        internal.push_back(to_internal_frame(p));
+    return to_client_frame_optional(impl_->controller.calibrateUserCoordinate(internal, id));
 }
 
 } // namespace Codroid

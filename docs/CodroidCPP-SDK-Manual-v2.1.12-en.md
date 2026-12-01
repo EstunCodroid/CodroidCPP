@@ -12,10 +12,11 @@
 | 2 | [Core Concepts](#core-concepts) | Lifecycle, TCP model, units, exceptions |
 | 3 | [CodroidClient API](#codroidclient-api-reference) | Complete CodroidClient API reference |
 | 4 | [Motion API](#motion-api-reference) | JointPoint, CartesianPoint, MoveInstruction, MotionWaitOptions, enums |
-| 5 | [Data Types and Enums](#data-types-and-enums) | CommandResult, ClientRealtimeState, RobotFrame, exceptions |
-| 6 | [CRI Real-Time Data and Control](#cri-real-time-data-and-control-api-reference) | CriRealtimeDispatcher, TrajectoryGenerator, TrajectoryRequest |
-| 7 | [IO and Register](#io-and-register-api-reference) | DI/DO/AI/AO operations, register read/write |
-| 8 | [Utilities](#utilities-api-reference) | Publish/Subscribe, GlobalVariables, Kinematics, ConsoleUtf8 |
+| 5 | [Force Control API](#force-control-api-reference) | Zero-force calibration, ForceCtrlInitParams, four process modes, state machine and safety parameters |
+| 6 | [Data Types and Enums](#data-types-and-enums) | CommandResult, ClientRealtimeState, RobotFrame, exceptions |
+| 7 | [CRI Real-Time Data and Control](#cri-real-time-data-and-control-api-reference) | CriRealtimeDispatcher, TrajectoryGenerator, TrajectoryRequest |
+| 8 | [IO and Register](#io-and-register-api-reference) | DI/DO/AI/AO operations, register read/write |
+| 9 | [Utilities](#utilities-api-reference) | Publish/Subscribe, GlobalVariables, Kinematics, ConsoleUtf8 |
 
 ---
 
@@ -1163,13 +1164,14 @@ Resume paused motion.
 ### StopRobotMove
 
 ```cpp
-CommandResult StopRobotMove(int id = 1);
+CommandResult StopRobotMove(int time = 0, int id = 1);
 ```
 
-Immediately stop current motion.
+Stop current motion (`Robot/stop`). Blocks for `time + 255` ms before returning, ensuring the robot has fully come to rest.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
+| `time` | `int` | 0 | Stop (deceleration) time in milliseconds, sent to the controller |
 | `id` | `int` | 1 | Request ID |
 
 **Returns:** `CommandResult` — Controller response
@@ -1741,51 +1743,56 @@ auto newPose = robot.CalculateRelativePose(rp);
 
 ## Robot Settings
 
+> Controller protocol **2.2.9**. Tool, payload, and user-coordinate tables each have 16 slots (id 0~15); id 0 is typically NoTool / empty payload / world coordinate.
+> Network positions are in **mm**, orientations in **degrees**.
+>
+> Script commands `setTool` / `setCoor` / `editTool` / `editCoor` are a different API; see the remote-script mode and instruction manual.
+
 ### GetRobotParameters
 
 ```cpp
 ClientRobotParameters GetRobotParameters(int id = 1);
 ```
 
-Get all settings parameters. Returns tool, payload, user coordinate frames and default IDs.
+Reads the tool table and user-coordinate table. The SDK calls `Robot/getTools` and `Robot/getCoordinates`, then merges both into one `ClientRobotParameters` snapshot.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `id` | `int` | 1 | Request ID |
 
-**Returns:** `ClientRobotParameters` — Full robot parameter set (`valid` is `false` on failure)
+**Returns:** `ClientRobotParameters` — `valid` is `false` when the read fails.
+
+> Protocol 2.2.9 does not define a payload-table read API, so `payload` is empty and `default_payload_id` / `max_payload` are 0.
 
 ```cpp
 auto param = robot.GetRobotParameters();
 if (param.valid) {
     std::cout << "Default tool: " << param.default_tool_id << std::endl;
-    std::cout << "Max payload: " << param.max_payload << " kg" << std::endl;
+    std::cout << "Default coordinate: " << param.default_coordinate_id << std::endl;
 }
 ```
 
 ---
 
-### SetDefaultPayloadId / SetDefaultToolId / SetDefaultUserCoordinateId
+### SetDefaultToolId / SetDefaultUserCoordinateId
 
 ```cpp
-CommandResult SetDefaultPayloadId(int payloadId, int id = 1);
 CommandResult SetDefaultToolId(int toolId, int id = 1);
 CommandResult SetDefaultUserCoordinateId(int coordinateId, int id = 1);
 ```
 
-Set default payload/tool/user coordinate frame ID (1~15).
+Set the default tool / default user-coordinate ID, switch it to the current tool/coordinate, and write the configuration file.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `payloadId` / `toolId` / `coordinateId` | `int` | — | Slot number, range 1~15 |
+| `toolId` / `coordinateId` | `int` | — | Slot number, range 0~15 |
 | `id` | `int` | 1 | Request ID |
 
-**Returns:** `CommandResult` — Controller response
+Endpoints: `Robot/setDefaultTool`, `Robot/setDefaultCoordinate`.
 
 ```cpp
 robot.SetDefaultToolId(2);
-robot.SetDefaultPayloadId(1);
-robot.SetDefaultUserCoordinateId(0);
+robot.SetDefaultUserCoordinateId(0);   // 0 = world coordinate
 ```
 
 ---
@@ -1797,13 +1804,17 @@ CommandResult SaveToolFrames(const std::vector<ClientRobotFrame>& frames, int id
 CommandResult SetToolFrame(int frame_id, const ClientRobotFrame& frame, int id = 1);
 ```
 
-Save complete tool frame table / modify a single tool frame (`frame_id` 1~15).
+Write tool frames.
+
+- `SaveToolFrames`: the SDK calls `Robot/getTools` to read the current 16-slot table, merges the entries in `frames` by `id`, then calls `Robot/setTools`. Unspecified slots and fields such as name/offsets are preserved.
+- `SetToolFrame`: modifies one slot using the same `getTools` → merge → `setTools` flow.
+- Single-slot writes use `frame_id` **1~15**; slot 0 is read-only. Entries with id 0 passed to `SaveToolFrames` are ignored.
 
 **SaveToolFrames parameters:**
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `frames` | `vector<ClientRobotFrame>` | — | Tool frame list |
+| `frames` | `vector<ClientRobotFrame>` | — | Tool frames to write (id 1~15; partial list allowed) |
 | `id` | `int` | 1 | Request ID |
 
 **SetToolFrame parameters:**
@@ -1814,7 +1825,7 @@ Save complete tool frame table / modify a single tool frame (`frame_id` 1~15).
 | `frame` | `ClientRobotFrame` | — | Frame definition |
 | `id` | `int` | 1 | Request ID |
 
-**Returns:** `CommandResult` — Controller response
+**Returns:** `CommandResult` — Controller response; `Robot/setTools` returns `db: true` on success.
 
 ```cpp
 Codroid::CodroidClient::ClientRobotFrame tool;
@@ -1825,49 +1836,30 @@ robot.SetToolFrame(1, tool);
 
 ---
 
-### SavePayloadFrames / SetPayloadFrame
+### SaveUserCoordinateFrames / SetUserCoordinateFrame
 
 ```cpp
-CommandResult SavePayloadFrames(const std::vector<ClientRobotPayload>& frames, int id = 1);
-CommandResult SetPayloadFrame(int frame_id, const ClientRobotPayload& frame, int id = 1);
-```
-
-Save complete payload frame table / modify a single payload frame (`frame_id` 1~15).
-
-**SavePayloadFrames parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `frames` | `vector<ClientRobotPayload>` | — | Payload frame list |
-| `id` | `int` | 1 | Request ID |
-
-**SetPayloadFrame parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `frame_id` | `int` | — | Payload frame number, range 1~15 |
-| `frame` | `ClientRobotPayload` | — | Payload frame definition |
-| `id` | `int` | 1 | Request ID |
-
-**Returns:** `CommandResult` — Controller response
-
----
-
-### SetUserCoordinateFrame
-
-```cpp
+CommandResult SaveUserCoordinateFrames(const std::vector<ClientRobotFrame>& frames, int id = 1);
 CommandResult SetUserCoordinateFrame(int frame_id, const ClientRobotFrame& frame, int id = 1);
 ```
 
-Modify a single user coordinate frame (read-then-modify; `frame_id` 1~15).
+Write user coordinate frames. Behavior is the same as tool frames: `Robot/getCoordinates` reads the current 16 slots, entries are merged by id, then `Robot/setCoordinates` writes them back.
+
+- Single-slot `frame_id` range is **1~15**; slot 0 is the world coordinate and is read-only. Entries with id 0 in a full-table write are ignored.
+- The controller returns `db: true` on success.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `frame_id` | `int` | — | User coordinate frame number, range 1~15 |
-| `frame` | `ClientRobotFrame` | — | Frame definition |
+| `frames` / `frame` | `vector<ClientRobotFrame>` / `ClientRobotFrame` | — | Frame list / single frame |
+| `frame_id` | `int` | — | User coordinate ID, range 1~15 (`SetUserCoordinateFrame` only) |
 | `id` | `int` | 1 | Request ID |
 
-**Returns:** `CommandResult` — Controller response
+```cpp
+Codroid::CodroidClient::ClientRobotFrame coor;
+coor.id = 2; coor.x = 100; coor.y = 200; coor.z = 0;
+coor.a = 0; coor.b = 0; coor.c = 90;
+robot.SetUserCoordinateFrame(2, coor);
+```
 
 ---
 
@@ -1882,35 +1874,116 @@ CommandResult SetCollisionSensitivity(int sensitivity, int id = 1);
 
 Runtime parameter settings.
 
-**SetPayload parameters:**
+**SetPayload:** `Robot/setPayload`, switches the current payload.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `payloadId` | `int` | — | Payload slot number (0~15) |
+| `payloadId` | `int` | — | Payload slot number, range 0~15 |
 | `id` | `int` | 1 | Request ID |
 
-**SetManualMoveRate / SetAutoMoveRate parameters:**
+**SetManualMoveRate / SetAutoMoveRate:** manual/automatic speed override, `pct` range 1~100.
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `pct` | `int` | — | Speed override percentage, range 1~100 |
-| `id` | `int` | 1 | Request ID |
-
-**SetCollisionSensitivity parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `sensitivity` | `int` | — | Collision detection sensitivity, range 0~100 |
-| `id` | `int` | 1 | Request ID |
-
-**Returns:** `CommandResult` — Controller response
+**SetCollisionSensitivity:** `Robot/setCollisionSensitivity`, sensitivity range 0~100.
 
 ```cpp
 robot.SetPayload(1);
-robot.SetManualMoveRate(50);  // 50% speed
-robot.SetAutoMoveRate(100);   // Full speed
+robot.SetManualMoveRate(50);
+robot.SetAutoMoveRate(100);
 robot.SetCollisionSensitivity(50);
 ```
+
+---
+
+### GetCurrentTool
+
+```cpp
+std::optional<ClientRobotFrame> GetCurrentTool(int id = 1);
+```
+
+Reads the actual TCP of the current runtime tool (including offset compensation), from `Robot/getCurrentToolAsJsonString`. Returns `std::nullopt` on failure.
+
+```cpp
+if (auto tool = robot.GetCurrentTool()) {
+    std::cout << "Current tool: " << tool->x << ", " << tool->y << ", " << tool->z << std::endl;
+}
+```
+
+---
+
+### GetFlangePosition
+
+```cpp
+std::optional<ClientRobotFrame> GetFlangePosition(int id = 1);
+```
+
+Reads the current flange pose with an empty tool in the world frame, from `Robot/GetFlangePosition`. Commonly used for tool/coordinate calibration. Returns `std::nullopt` on failure.
+
+```cpp
+if (auto flange = robot.GetFlangePosition()) {
+    std::cout << "Flange: " << flange->x << ", " << flange->y << ", " << flange->z << std::endl;
+}
+```
+
+---
+
+### SetCurrentCoordinateId
+
+```cpp
+CommandResult SetCurrentCoordinateId(int coordinateId, int id = 1);
+```
+
+Switches the runtime current user coordinate only; it does not modify the default entry or write the configuration file. Endpoint: `Robot/SetCurrentCoordinateId`, `coordinateId` range 0~15.
+
+```cpp
+robot.SetCurrentCoordinateId(1);
+```
+
+---
+
+### ToolCalibrationFourPoint
+
+```cpp
+std::optional<ClientRobotFrame> ToolCalibrationFourPoint(
+    const std::vector<ClientRobotFrame>& points, int id = 1);
+```
+
+Computes the tool TCP position from four flange poses of the same tip point in different orientations, using `Robot/ToolCalibrationFourPoint`. It only returns the result and does not write the tool table; call `SaveToolFrames` / `SetToolFrame` to persist it. Returns `std::nullopt` on failure.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `points` | `vector<ClientRobotFrame>` | Four flange poses (mm + degrees) |
+| `id` | `int` | Request ID |
+
+Only `x` / `y` / `z` are valid in the returned `ClientRobotFrame`.
+
+---
+
+### ToolCalibrationOnePoint
+
+```cpp
+std::optional<ClientRobotFrame> ToolCalibrationOnePoint(
+    const ClientRobotFrame& point, int id = 1);
+```
+
+Computes the tool orientation from one flange orientation, using `Robot/ToolCalibrationOnePoint`. It only returns the result and does not write the tool table. Returns `std::nullopt` on failure.
+
+Only `a` / `b` / `c` are valid in the returned `ClientRobotFrame`.
+
+---
+
+### CoordinateCalibration
+
+```cpp
+std::optional<ClientRobotFrame> CoordinateCalibration(
+    const std::vector<ClientRobotFrame>& points, int id = 1);
+```
+
+Computes a user coordinate frame from three points (origin, X-direction point, XY-plane point), using `Robot/CoordinateCalibration`. It only returns the result and does not write the coordinate table; call `SaveUserCoordinateFrames` / `SetUserCoordinateFrame` to persist it. Returns `std::nullopt` on failure.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `points` | `vector<ClientRobotFrame>` | Three point positions (mm) |
+| `id` | `int` | Request ID |
 
 ---
 
@@ -2251,6 +2324,503 @@ struct JogParams {
 
 <div style="page-break-after: always;"></div>
 
+# Force Control API Reference
+
+This chapter describes the CodroidCPP SDK wrapper for the force-control process package (Compliance / ConstForce / Contact / Search) action commands, covering zero-force calibration, force-control initialization, configuration and switching of the four process modes, online tuning, state reading, and safety parameter settings.
+
+> Controller firmware: force-control process package. C++ entry point: `Codroid::CodroidClient` (`#include "Codroid/client.hpp"`).
+
+---
+
+## Quick Start
+
+```cpp
+#include "Codroid/client.hpp"
+
+Codroid::CodroidClient robot;
+robot.ConnectRemoteAndSwitchOn("192.168.8.136", 9001, "192.168.8.150");
+
+// 1. Zero-force calibration (robot stationary, no contact)
+auto calib = robot.ForceCtrlZeroCalibration(1000);
+if (!calib.Ok()) { /* handle error */ }
+
+// 2. Initialize the force-control frame
+Codroid::ForceCtrlInitParams init;
+init.frame = Codroid::ForceFrame::Tcp;
+if (!robot.InitForceCtrl(init).Ok()) { /* ... */ }
+
+// 3. Configure and enter compliance mode
+Codroid::ForceComplianceParams comp;
+comp.axis_mode = Codroid::ForceAxisModes{
+    Codroid::ForceAxisMode::Compliant, Codroid::ForceAxisMode::Compliant,
+    Codroid::ForceAxisMode::Compliant, Codroid::ForceAxisMode::Compliant,
+    Codroid::ForceAxisMode::Compliant, Codroid::ForceAxisMode::Compliant};
+comp.stiffness = Codroid::ForceVector6{800, 800, 800, 50, 50, 50};
+robot.InitCompliance(comp);
+robot.EnableCompliance(200);
+
+// 4. Poll the state
+while (robot.GetForceState().state != Codroid::ForceSessionState::Compliance) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
+// 5. Exit force control
+robot.StopForceCtrl();
+```
+
+> A successful `Enable*` only means the controller accepted the request; the mode is effective only when `state` reaches `10`–`13`.
+
+---
+
+## Enums and Units
+
+### Force-Control Enums
+
+| Enum | Values | Description |
+|------|--------|-------------|
+| `ForceFrame` | `Tcp=0`, `User=1`, `World=2` | Force-control frame |
+| `ForceAxisMode` | `Position=0`, `Force=1`, `Compliant=2` | Per-axis mode |
+| `ForceHealth` | `Ok=0`, `Invalid=1`, `Timeout=2`, `Saturated=3`, `PacketLoss=4` | External-force data health |
+| `ForceSessionState` | `Disabled=0`, `Pending=1`, `Stopping=2`, `Switching=3`, `Error=4`, `Compliance=10`, `ConstForce=11`, `Contact=12`, `Search=13` | Session state |
+| `ForceMode` | `None=0`, `Compliance=1`, `ConstForce=2`, `Contact=3`, `Search=4` | Process mode (target mode while switching) |
+| `ForceErrorFlags` | `Overforce=1`, `ContactMiss=2`, `SearchTimeout=4` | `error_flags` bit flags |
+| `ForceSearchPatternType` | `Lissajous`, `Spiral`, `Sine` | Normal-plane search pattern type |
+
+`HasForceErrorFlag(flags, ForceErrorFlags::Overforce)` tests whether an error bit is set.
+
+### Unit Conventions
+
+| Quantity | Unit |
+|----------|------|
+| Force / torque | N / N·m |
+| Stiffness | N/m, N·m/rad |
+| Damping | N·s/m, N·m·s/rad |
+| Travel, depth, gap, displacement | mm |
+| Pose translation / orientation | mm / deg (RPY) |
+| Time | ms |
+
+Six-dimensional arrays always use the order `[X, Y, Z, Rx, Ry, Rz]`; the C++ types are `ForceVector6 = std::array<double, 6>` and `ForceAxisModes = std::array<ForceAxisMode, 6>`.
+
+---
+
+## Data Types
+
+### Parameter Structures
+
+#### ForceCtrlInitParams
+
+Parameters for `InitForceCtrl`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `frame` | `ForceFrame` | `Tcp` | Force-control frame |
+| `user_frame_rpy` | `std::optional<std::array<double,3>>` | empty | User-frame orientation (deg); required when `frame == User`, forbidden for other frames |
+| `damping` | `std::optional<ForceVector6>` | empty | Damping; controller default `[250,250,250,7.5,7.5,7.5]` when omitted |
+
+#### ForceComplianceParams
+
+Parameters for `InitCompliance`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `axis_mode` | `ForceAxisModes` | all `Position` | Per-axis `0`/`2`; at least one non-position axis |
+| `stiffness` | `std::optional<ForceVector6>` | empty | Compliance-axis stiffness; default `[800,800,800,50,50,50]` when omitted |
+
+#### ForceConstForceParams
+
+Parameters for `InitConstForce`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `axis_mode` | `ForceAxisModes` | all `Position` | Per-axis `0`/`1`/`2`; at least one non-position axis |
+| `desired_force` | `ForceVector6` | all 0 | Signed desired force; applies only to force axes |
+| `stiffness` | `std::optional<ForceVector6>` | empty | Compliance-axis stiffness |
+| `modulation_freq_hz` | `std::optional<ForceVector6>` | empty | Superimposed sine force frequency (Hz); 0 = no modulation |
+| `modulation_amplitude` | `std::optional<ForceVector6>` | empty | Superimposed sine force amplitude (N / N·m) |
+
+#### ForceContactParams
+
+Parameters for `InitContact`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `contact_axis` | `int` | 2 | Contact axis: 0 X / 1 Y / 2 Z |
+| `contact_force` | `double` | 0 | Contact force (N, signed; negative points toward the workpiece; absolute value must exceed epsilon) |
+| `axis_mode` | `std::optional<ForceAxisModes>` | empty | `[2,2,2,2,2,2]` when omitted; the contact axis is overridden to `1` by the controller |
+| `stiffness` | `std::optional<ForceVector6>` | empty | `[800,800,800,25,25,25]` when omitted; the contact axis is overridden to `0` |
+| `max_travel` | `std::optional<double>` | empty | Maximum contact travel (mm, > 0); default 200 when omitted |
+| `timeout_ms` | `std::optional<double>` | empty | Maximum contact time (ms, 0 = unlimited); default 20000 when omitted |
+| `contacted` | `std::optional<ForceParamTable>` | empty | Parameter table after contact |
+
+`ForceParamTable` (`contacted` / `found`):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `axis_mode` | `std::optional<ForceAxisModes>` | Per-axis 0/1/2 |
+| `stiffness` | `std::optional<ForceVector6>` | Compliance-axis stiffness |
+| `desired_force` | `std::optional<ForceVector6>` | Desired force on force axes |
+
+#### ForceSearchParams
+
+Parameters for `InitForceSearch`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `hole_axis` | `int` | 2 | Hole axis: 0 X / 1 Y / 2 Z |
+| `press_force` | `double` | 0 | Hole-axis pressing force (N, signed) |
+| `axis_mode` | `std::optional<ForceAxisModes>` | empty | `[2,2,2,2,2,2]` when omitted; hole and normal-plane axes are overridden by the controller |
+| `stiffness` | `std::optional<ForceVector6>` | empty | `[400,400,400,25,25,25]` when omitted; the hole axis is overridden to `0` |
+| `sink_depth` | `std::optional<double>` | empty | Sink-depth criterion (mm, > 0); default 3 when omitted |
+| `radial_gap` | `std::optional<double>` | empty | Radial-gap criterion (mm, <= 0 disables); default 0 when omitted |
+| `radial_window_ms` | `std::optional<double>` | empty | Radial decision window (ms, > 0); default 1000 when omitted |
+| `timeout_ms` | `std::optional<double>` | empty | Maximum search time (ms, > 0); default 15000 when omitted |
+| `orient_search_axis` | `std::optional<int>` | empty | Orientation search axis: 0 Rx / 1 Ry / 2 Rz; default 2 when omitted |
+| `orient_search_amp` | `std::optional<double>` | empty | Orientation search amplitude (N·m, 0 = off); default 0 when omitted |
+| `orient_search_freq` | `std::optional<double>` | empty | Orientation search frequency (Hz, > 0); default 0.5 when omitted |
+| `search_pattern` | `std::optional<ForceSearchPattern>` | empty | Normal-plane search pattern; Lissajous defaults when omitted |
+| `found` | `std::optional<ForceParamTable>` | empty | Parameter table after the hole is found |
+
+#### ForceSearchPattern
+
+```cpp
+struct ForceSearchPattern {
+    ForceSearchPatternType type;
+
+    // lissajous
+    std::optional<double> amplitude;
+    std::optional<double> freq_hz;
+    std::optional<double> period;
+
+    // spiral
+    std::optional<double> amplitude_step_per_rev;
+    std::optional<double> max_amplitude;
+    std::optional<std::string> sweep;   // "hold" / "pingpong"
+
+    // sine
+    std::optional<ForceSineAxisPattern> u;
+    std::optional<ForceSineAxisPattern> v;
+};
+```
+
+Static factories are recommended:
+
+```cpp
+auto liss   = Codroid::ForceSearchPattern::Lissajous(5.0, 1.0, 6.283);
+auto spiral = Codroid::ForceSearchPattern::Spiral(0.5, 5.0, 1.0, "pingpong");
+auto sine   = Codroid::ForceSearchPattern::Sine();
+```
+
+| Pattern | Fields | Units | Defaults |
+|---------|--------|-------|----------|
+| lissajous | `amplitude` / `freq_hz` / `period` | N / Hz / s | 5 / 1 / 6.283 |
+| spiral | `amplitude_step_per_rev` / `freq_hz` / `max_amplitude` / `sweep` | N/rev / rev/s / N / string | 1 / 0.5 / 5 / `"pingpong"` |
+| sine | `u` / `v` (`ForceSineAxisPattern`) | see fields | u offset 3 N, v phase 90° |
+
+`ForceSineAxisPattern` fields: `amplitude_slope` (N/s), `amplitude_offset` (N), `max_amplitude` (N), `freq_hz` (Hz), `phase_deg` (deg).
+
+#### ForceTuneParams
+
+Parameters for `TuneForceParams`: only the fields present in the request are changed; `switch_time_ms` defaults to 250 ms.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `stiffness` | `std::optional<ForceVector6>` | Stiffness (N/m, N·m/rad; per-axis >= 0) |
+| `damping` | `std::optional<ForceVector6>` | Damping (N·s/m, N·m·s/rad; per-axis > 0, persists after modification) |
+| `desired_force` | `std::optional<ForceVector6>` | Desired force (effective in constant-force mode only) |
+| `switch_time_ms` | `std::optional<double>` | Transition duration for this call (ms); default 250 when omitted |
+
+#### ForceOverforceProtectionParams
+
+Parameters for `SetOverforceProtection`: partial update.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `enable` | `std::optional<bool>` | Master switch; unchanged when omitted (initially `true`) |
+| `force_threshold` | `std::optional<ForceVector6>` | Per-direction threshold (N / N·m); 0 = not monitored |
+| `hold_ms` | `std::optional<double>` | Duration above threshold (ms); 0 = trigger immediately |
+
+#### ForceDataHealthParams
+
+Parameters for `SetForceDataHealth`: partial update.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `enable` | `std::optional<bool>` | Master switch; unchanged when omitted (initially `true`) |
+| `timeout_ms` | `std::optional<double>` | Data update timeout (ms); initially 100 |
+| `max_packet_loss_ratio` | `std::optional<double>` | Sliding-window packet-loss upper bound [0,1]; initially 0.875 |
+| `packet_loss_window` | `std::optional<int>` | Packet-loss statistics window (cycles); initially 1000 |
+| `force_saturation` | `std::optional<double>` | Force-range saturation threshold (N); < 1e-3 disables detection |
+| `torque_saturation` | `std::optional<double>` | Torque-range saturation threshold (N·m); < 1e-3 disables detection |
+
+### State Structures
+
+#### ClientForceControlState (`GetForceState`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `success` / `msg` | `bool` / `std::string` | Whether the call succeeded and the failure reason |
+| `inited` | `bool` | `InitForceCtrl` has been called |
+| `inited_mode_mask` | `uint32_t` | bit0 compliance / bit1 constant force / bit2 contact / bit3 search |
+| `enabled` | `bool` | Force control has been entered |
+| `state` | `ForceSessionState` | Session state |
+| `mode` | `ForceMode` | Current/target process mode |
+| `error_flags` | `unsigned` | `ForceErrorFlags` bit combination; `state == Error` when non-zero |
+| `last_error` | `int` | Event code of the most recent abnormal exit |
+| `is_switching` | `bool` | Equal to `state == Switching` |
+| `axis_mode` | `ForceAxisModes` | Current per-axis modes (target table while switching) |
+| `valid` | `bool` | Whether external-force data is valid |
+| `health` | `ForceHealth` | Data health status |
+| `is_overforce` | `bool` | Whether overforce is active |
+| `is_contact` / `contact_state` | `bool` / `int` | Same as `GetContactState` |
+| `is_found` / `search_state` | `bool` / `int` | Same as `GetForceSearchState` |
+| `wrench_tcp` / `wrench_base` | `ForceVector6` | External force in tool / base frame |
+| `desired_wrench` | `ForceVector6` | Desired force (interpolated during transitions) |
+| `track_error` | `ForceVector6` | Force tracking error |
+| `delta_pose` | `ForceVector6` | Correction superimposed on the planned pose (mm + rotation vector deg) |
+
+#### ClientContactState (`GetContactState`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `success` / `msg` | `bool` / `std::string` | `success` is `false` when force control is not initialized |
+| `contact_state` | `int` | `-2` miss / `-1` not started / `0` contacted / `1` pressing |
+| `is_contact` | `bool` | Equal to `contact_state == 0` |
+| `contact_axis` | `int` | 0/1/2; `-1` outside contact mode |
+| `travel` | `double` | Travel along the pressing direction (mm) |
+| `has_contact_pose` | `bool` | Whether `contactPose` was parsed |
+| `contact_pose` | `ForceVector6` | Base-frame pose at the decision instant (mm + deg RPY) |
+
+#### ClientForceSearchState (`GetForceSearchState`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `success` / `msg` | `bool` / `std::string` | `success` is `false` when force control is not initialized |
+| `search_state` | `int` | `-2` timeout / `-1` not started / `0` found / `1` pressing / `2` searching |
+| `is_found` | `bool` | Equal to `search_state == 0` |
+| `hole_axis` | `int` | 0/1/2; `-1` outside search mode |
+| `sink_depth` | `double` | Sink depth relative to the pressing baseline (mm) |
+| `radial_displacement` | `double` | Radial displacement from the search origin within the normal plane (mm) |
+| `has_found_pose` | `bool` | Whether `foundPose` was parsed |
+| `found_pose` | `ForceVector6` | Base-frame pose at the decision instant (mm + deg RPY) |
+
+#### ClientForceCalibrationResult (`ForceCtrlZeroCalibration`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `success` / `msg` | `bool` / `std::string` | Whether the call succeeded and the failure reason |
+| `has_ext_wrench_after_tare` | `bool` | Whether `extWrenchAfterTare` was parsed |
+| `ext_wrench_after_tare` | `ForceVector6` | External force after calibration (world frame, N / N·m) |
+
+`Ok()` is equivalent to `success`.
+
+---
+
+## Interface Reference
+
+The `id` parameter of every interface is the request sequence number (default 1). A return value with `CommandResult::Ok() == true` means the command was **accepted**; on failure, `error_msg` contains the controller `msg` or a framework error.
+
+### Zero-Force Calibration
+
+```cpp
+ClientForceCalibrationResult ForceCtrlZeroCalibration(int calibrationTimeMs = 1000, int id = 1);
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `calibrationTimeMs` | `int` | 1000 | Calibration duration (ms, > 0) |
+| `id` | `int` | 1 | Request ID |
+
+- The SDK wait timeout is automatically set to `calibrationTimeMs + 5000` ms.
+- Requires a configured 6-axis force sensor, a stationary robot, no external contact, and correct payload configuration.
+- On failure, check `msg`: no sensor `16100`, not stationary `16101`, invalid duration `16103`, configuration write failure `13835`.
+
+### Initialize Force Control
+
+```cpp
+CommandResult InitForceCtrl(const ForceCtrlInitParams& params, int id = 1);
+```
+
+- Accepted only when `state == Disabled`.
+- **Clears the configured parameter tables of all four process modes**; call `Init*` and then `Enable*` again afterwards.
+- `user_frame_rpy` is required when `frame == User`; passing it with any other frame throws `std::invalid_argument` locally.
+
+### Configure Process Modes
+
+```cpp
+CommandResult InitCompliance(const ForceComplianceParams& params, int id = 1);
+CommandResult InitConstForce(const ForceConstForceParams& params, int id = 1);
+CommandResult InitContact(const ForceContactParams& params, int id = 1);
+CommandResult InitForceSearch(const ForceSearchParams& params, int id = 1);
+```
+
+- `InitForceCtrl` must be called first.
+- When `state == Disabled`, any mode can be configured; while running (`state >= 10`), only modes **not currently active** can be configured.
+- Each mode requires at least one non-position axis (`InitContact` / `InitForceSearch` are overridden by the controller according to the contact/hole axis).
+- A `contact_axis` / `hole_axis` outside 0–2 throws `std::invalid_argument` locally.
+
+### Enter / Switch Modes
+
+```cpp
+CommandResult EnableCompliance(std::optional<int> switchTimeMs = std::nullopt, int id = 1);
+CommandResult EnableConstForce(std::optional<int> switchTimeMs = std::nullopt, int id = 1);
+CommandResult EnableContact(std::optional<int> switchTimeMs = std::nullopt, int id = 1);
+CommandResult EnableForceSearch(std::optional<int> switchTimeMs = std::nullopt, int id = 1);
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `switchTimeMs` | `std::optional<int>` | empty | Smoothing window (ms); empty = controller default 200; 0 = immediate switch (not recommended) |
+
+Preconditions for entering (validated by the controller on first entry, `16111`):
+
+1. TCP speed < 1 mm/s (reported separately as `16110` when moving);
+2. Robot is `Ready`;
+3. Mode is `Auto` or `Remote`;
+4. Not in rescue mode;
+5. No uncleared errors.
+
+After acceptance, `state` progresses as `Pending(1)` → `Switching(3)` → target mode `10`–`13`. Do **not** treat `success` as "effective".
+
+### Online Tuning
+
+```cpp
+CommandResult TuneForceParams(const ForceTuneParams& params, int id = 1);
+```
+
+- Accepted only in compliance (`state == 10`) or constant-force (`state == 11`) mode; contact/search and other states return `16121`.
+- `success == true` means the transition has started; `state` is `3` during the transition.
+- `switch_time_ms < 0` throws `std::invalid_argument` locally.
+
+### Stop Force Control
+
+```cpp
+CommandResult StopForceCtrl(int smoothTimeMs = -1, int id = 1);
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `smoothTimeMs` | `int` | -1 | Exit ramp (ms); `< 0` omits the field and uses the controller default 300 |
+
+- `Pending(1)`: cancels entry and returns directly to `Disabled(0)`.
+- `Switching(3)` / `Error(4)` / `10`–`13`: accepted; `state` becomes `Stopping(2)` and returns to `0` after the ramp.
+- `Disabled(0)`: returns `"force control not enabled"`.
+- Rejected while a trajectory is executing; stop motion first.
+
+### Read State
+
+```cpp
+ClientForceControlState GetForceState(int id = 1);
+ClientContactState GetContactState(int id = 1);
+ClientForceSearchState GetForceSearchState(int id = 1);
+```
+
+- All three take no input parameters and are read-only snapshots that do not change the session.
+- When force control is not initialized, `GetContactState` / `GetForceSearchState` return `success == false`; the SDK does **not** treat this as an exception.
+- On communication errors, `success == false` and `msg` describes the error; with `SetThrowOnCommandError(true)` a `CodroidCommandException` is thrown.
+
+### Safety Parameters
+
+```cpp
+CommandResult SetOverforceProtection(const ForceOverforceProtectionParams& params, int id = 1);
+CommandResult SetForceDataHealth(const ForceDataHealthParams& params, int id = 1);
+```
+
+- Both commands are **partial updates**: only the fields present in the request are changed; omitted fields keep their current values.
+- Can be called in any state; takes effect in the next control cycle.
+
+### Blocking Helpers
+
+```cpp
+int DoContact(double timeout_s = 60.0, double poll_interval_s = 0.1);
+int DoForceSearch(double timeout_s = 60.0, double poll_interval_s = 0.1);
+```
+
+- `DoContact`: calls `EnableContact` and then polls `GetForceState` until `contact_state` is `0` (contacted) or `-2` (missed); returns that value.
+- `DoForceSearch`: calls `EnableForceSearch` and then polls until `search_state` is `0` (found) or `-2` (timeout); returns that value.
+- Throws `CodroidException` if the request is rejected, overforce occurs, communication fails, or the overall timeout elapses.
+- **Actually enables force control and may move the robot**; verify safety conditions before calling.
+
+---
+
+## State Machine and Errors
+
+### Session States
+
+```
+                 enableX                       (switch complete)
+ Disabled(0) ───────────▶ Pending(1) ───▶ Switching(3) ───────▶ 10 / 11 / 12 / 13
+     ▲                        │  stop          ▲     ▲
+     │                        └──────┐         │     └──enableX── switch between modes
+     │                               │         │
+     └──────────── Stopping(2) ◀─────┴─────────┘
+```
+
+- `state >= 10`: the mode is effective.
+- `is_switching == true` (`state == 3`): switching; `mode` is the target mode.
+- `state == 4`: error state; inspect `error_flags` / `last_error`.
+
+### Error Flags
+
+| Bit | Value | Meaning | Clearing |
+|-----|-------|---------|----------|
+| bit0 | 1 | Overforce | Cleared automatically after the force falls below the recovery ratio; `state` returns to the pre-overforce state |
+| bit1 | 2 | Contact miss (sticky) | Cleared when the corresponding `EnableContact` is accepted, or when exiting to `Disabled` |
+| bit2 | 4 | Search timeout (sticky) | Cleared when the corresponding `EnableForceSearch` is accepted, or when exiting to `Disabled` |
+
+For sticky errors, call `InitContact` / `InitForceSearch` and then `Enable*` again to retry in place; `StopForceCtrl` is not required first. When overforce and a sticky bit are both present, overforce takes precedence.
+
+### Sub-States
+
+| `contact_state` | Meaning | `search_state` | Meaning |
+|-----------------|---------|----------------|---------|
+| `-2` | Missed contact | `-2` | Search timeout |
+| `-1` | Not started / exited | `-1` | Not started / exited |
+| `0` | Contacted (`contacted` table switch complete) | `0` | Hole found (`found` table switch complete) |
+| `1` | Pressing / table switching | `1` | Pressing |
+| | | `2` | Normal-plane searching / table switching |
+
+---
+
+## Safety Mechanisms
+
+The following monitors are enabled by default:
+
+- **Overforce protection**: active after entering force control. Exceeding the threshold first triggers a protective stop (`16109`, `Error` bit0); staying above the threshold for `escalateMs` triggers an emergency stop (`16112`) and exits force control.
+- **Contact miss**: `16108`; the contact axis switches to position mode and releases pressure, `Error` bit1 (sticky).
+- **Search timeout**: `16120`; the hole axis stays in force control, and the desired force and curve force drop to 0, `Error` bit2 (sticky).
+- **Search resonance**: `EnableForceSearch` validates the normal-plane displacement gain on acceptance and rejects requests exceeding the configured threshold.
+- **Output limiting**: task-space force/torque magnitude limits.
+- **Data health**: exits force control and holds position on timeout, saturation, packet loss, or invalid values; events `16116`–`16119`.
+
+---
+
+## Complete Example
+
+See `examples_client/09_force_control.cpp` (build target `client_09_force_control`). The example mirrors the Python SDK
+`examples/16_force_control.py` and demonstrates the four process modes classified by force-control process package v1.2:
+
+| Scenario | Description |
+|----------|-------------|
+| `compliance` | Full-axis admittance compliance with joint reciprocating motion |
+| `constant_force` | 2 N constant force along Z, tuned online to 5 N and 2 N |
+| `contact` | 5 N surface finding along Z, compliance in X/Y |
+| `search` | 5 N pressing along Z, spiral search in the normal plane, 15 mm sink for hole detection |
+
+Each scenario first performs 1 s of zero-force calibration, then calls `InitForceCtrl` again and configures the corresponding mode, and exits force control at the end;
+after all demos finish, the robot is powered off and remote mode is exited automatically.
+
+```bash
+client_09_force_control                        # run all four demos in sequence (applies force/pressing)
+client_09_force_control --demo compliance      # run only the compliance demo
+client_09_force_control --demo contact search  # select multiple scenarios
+client_09_force_control --robot 192.168.1.136  # specify the controller IP
+```
+
+Constant-force/contact/search modes make the robot apply force or press, so verify workspace safety before running; before entering force control the TCP
+speed must be near 0 and the robot must be in a state where it can be enabled and remotely controlled.
+
+<div style="page-break-after: always;"></div>
+
 # Data Types and Enums
 
 ## Communication
@@ -2394,7 +2964,7 @@ struct ClientRobotPayload {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `id` | `int` | Unique frame number |
+| `id` | `int` | Frame slot number (0~15) |
 | `x`, `y`, `z` | `double` | Position offset (mm) |
 | `a`, `b`, `c` | `double` | Orientation angles (degrees) |
 
@@ -2402,9 +2972,11 @@ struct ClientRobotPayload {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `id` | `int` | Unique payload configuration number |
+| `id` | `int` | Payload configuration slot number |
 | `m` | `double` | Payload mass (kg) |
 | `mx`, `my`, `mz` | `double` | Center of mass offset (mm) |
+
+> Protocol 2.2.9 does not define payload-table read/write APIs. `ClientRobotPayload` is retained only for the `ClientRobotParameters.payload` field.
 
 ### ClientRobotParameters
 
@@ -2424,13 +2996,13 @@ struct ClientRobotParameters {
 | Property | Type | Description |
 |----------|------|-------------|
 | `valid` | `bool` | Whether data is valid (false on failure) |
-| `default_tool_id` | `int` | Currently active tool frame number |
-| `default_payload_id` | `int` | Currently active payload configuration number |
-| `default_coordinate_id` | `int` | Currently active user coordinate frame number |
-| `max_payload` | `double` | Maximum allowed payload mass (kg) |
-| `tool` | `vector<ClientRobotFrame>` | All configured tool frames |
-| `payload` | `vector<ClientRobotPayload>` | All configured payload parameters |
-| `coordinate` | `vector<ClientRobotFrame>` | All configured user coordinate frames |
+| `default_tool_id` | `int` | Current tool frame number (0~15) |
+| `default_payload_id` | `int` | Not provided by protocol 2.2.9; always 0 |
+| `default_coordinate_id` | `int` | Current user coordinate frame number (0~15) |
+| `max_payload` | `double` | Not provided by protocol 2.2.9; always 0 |
+| `tool` | `vector<ClientRobotFrame>` | Tool table, 16 entries (id 0~15) |
+| `payload` | `vector<ClientRobotPayload>` | Not provided by protocol 2.2.9; empty |
+| `coordinate` | `vector<ClientRobotFrame>` | User coordinate table, 16 entries (id 0~15) |
 
 ---
 
@@ -3091,18 +3663,6 @@ CommandResult RemoveExtendArray(int index, int id = 1);
 ```
 
 Set/reset extended array element type.
-
----
-
-## Robot Settings Extensions (v2.1.10+)
-
-### SaveUserCoordinateFrames
-
-```cpp
-CommandResult SaveUserCoordinateFrames(const std::vector<ClientRobotFrame>& frames, int id = 1);
-```
-
-Directly save the complete user coordinate frame table (19.6), aligned with `SaveToolFrames` / `SavePayloadFrames`.
 
 ---
 

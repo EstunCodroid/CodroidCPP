@@ -638,6 +638,18 @@ void CodroidController::dispatchParsedJson_(const std::string& fragment) {
  * @return Response / 响应结果结构体
  */
 Response CodroidController::sendCommand(const std::string& type, const nlohmann::json& data, int id) {
+    return sendRequest_(type, data, id, 10000, std::string());
+}
+
+Response CodroidController::sendActionCommand(const std::string& action, const nlohmann::json& data, int id,
+                                              int timeout_ms) {
+    if (action.empty())
+        throw CodroidException("sendActionCommand: action is empty");
+    return sendRequest_("Robot/" + action, data, id, timeout_ms, action);
+}
+
+Response CodroidController::sendRequest_(const std::string& type, const nlohmann::json& data, int id,
+                                         int timeout_ms, const std::string& action) {
     auto prom = std::make_shared<std::promise<std::string>>();
     std::future<std::string> fut = prom->get_future();
 
@@ -692,6 +704,8 @@ Response CodroidController::sendCommand(const std::string& type, const nlohmann:
                 nlohmann::json req_json;
                 req_json["id"] = id;
                 req_json["ty"] = type;
+                if (!action.empty())
+                    req_json["action"] = action;
                 req_json["db"] = data.is_null() ? nlohmann::json::object() : data;
 
                 std::string request_str = req_json.dump() + "\n";
@@ -744,10 +758,10 @@ Response CodroidController::sendCommand(const std::string& type, const nlohmann:
 
     std::string response_str;
     try {
-        if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+        if (fut.wait_for(std::chrono::milliseconds(timeout_ms)) != std::future_status::ready) {
             std::lock_guard<std::mutex> plock(pending_mtx_);
             pending_responses_.erase(id);
-            resp.error_msg = "Command receive timeout (10s).";
+            resp.error_msg = "Command receive timeout (" + std::to_string(timeout_ms) + " ms).";
             return finalize(resp, nullptr);
         }
         response_str = fut.get();
@@ -777,8 +791,9 @@ Response CodroidController::sendCommand(const std::string& type, const nlohmann:
                 resp.error_msg = j_resp["err"].get<std::string>();
             else
                 resp.error_msg = j_resp["err"].dump();
-        } else {
-            resp.error_msg = "";
+        }
+       
+        if (resp.error_msg.empty()) {
             resp.db = (j_resp.contains("db") && !j_resp["db"].is_null()) ? j_resp["db"] : nlohmann::json::object();
         }
     } catch (const nlohmann::json::parse_error& e) {
@@ -1291,6 +1306,39 @@ std::vector<double> CodroidController::cposToCpos(const std::vector<double>& cp,
     }
 }
 
+// --- 10.5 关节偏移计算接口 ---
+/**
+ * @brief calculateRelativeJointPose 关节偏移计算 (逐轴相加 newJp = jp + offset)
+ * @throw CodroidException 参数长度不一致、机器人返回错误或响应解析失败时抛出
+ * @return std::vector<double> 偏移后的关节角 [j1..j6]
+ */
+std::vector<double> CodroidController::calculateRelativeJointPose(const std::vector<double>& jp,
+                                                                  const std::vector<double>& offset,
+                                                                  int id) {
+    if (jp.size() != offset.size()) {
+        throw CodroidException("CalculateRelativeJointPose Failed: jp and offset must have the same length, got " +
+                               std::to_string(jp.size()) + " vs " + std::to_string(offset.size()));
+    }
+
+    json db;
+    db["jp"] = jp;
+    db["offset"] = offset;
+
+    Response resp = sendCommand("Robot/calculateRelativeJointPose", db, id);
+
+    if (!resp.error_msg.empty()) {
+        throw CodroidException("CalculateRelativeJointPose Failed: " + resp.error_msg);
+    }
+    if (!resp.db.is_array()) {
+        throw CodroidException("CalculateRelativeJointPose Protocol Error: Response 'db' is not an array.");
+    }
+    try {
+        return resp.db.get<std::vector<double>>();
+    } catch (const std::exception& e) {
+        throw CodroidException("CalculateRelativeJointPose Parse Error: " + std::string(e.what()));
+    }
+}
+
 // --- 11.1 点动 ---
 /** 
  * @brief Jog the robot with specified parameters / 使用指定参数点动机器人
@@ -1631,13 +1679,18 @@ Response CodroidController::resumeMove(int id) {
 }
 
 // --- 11.11 停止运动 ---
-/** 
+/**
  * @brief Stop the robot's motion / 停止机器人的运动
+ * @param time Stop (deceleration) time in ms / 停止（减速）时间，单位毫秒
  * @param id Request ID / 请求ID
  * @return Response Standard response / 标准响应
  */
-Response CodroidController::stopMove(int id) {
-    return sendCommand("Robot/stopMove", json::object(), id);
+Response CodroidController::stopMove(int time, int id) {
+    json db;
+    db["time"] = time;
+    Response resp = sendCommand("Robot/stop", db, id);
+    std::this_thread::sleep_for(std::chrono::milliseconds(time + 255));
+    return resp;
 }
 
 // --- 12.1 上使能 ---
@@ -2142,7 +2195,9 @@ Response CodroidController::stopControl(int id){
  */
 Response CodroidController::setCollisionSensitivity(int level, int id) {
     if (level < 0 || level > 100) {
-        Response r; r.id = id; r.error_msg = "Collision sensitivity level must be between 0 and 100";
+        Response r; 
+        r.id = id; 
+        r.error_msg = "Collision sensitivity level must be between 0 and 100";
         return r;
     }
     return sendCommand("Robot/setCollisionSensitivity", level, id);
@@ -2160,7 +2215,9 @@ Response CodroidController::setCollisionSensitivity(int level, int id) {
  */
 Response CodroidController::setPayload(int payloadId, int id) {
     if (payloadId < 0 || payloadId > 15) {
-        Response r; r.id = id; r.error_msg = "Payload ID must be between 0 and 15";
+        Response r; 
+        r.id = id; 
+        r.error_msg = "Payload ID must be between 0 and 15";
         return r;
     }
     return sendCommand("Robot/setPayload", payloadId, id);
@@ -2168,8 +2225,9 @@ Response CodroidController::setPayload(int payloadId, int id) {
 
 namespace {
 
-constexpr int kRobotSlotIdMin = 1;
+constexpr int kRobotSlotIdMin = 0;
 constexpr int kRobotSlotIdMax = 15;
+constexpr int kRobotFrameIdMin = 1;
 
 Response make_local_error(int id, const std::string& msg) {
     Response r;
@@ -2182,15 +2240,9 @@ bool is_valid_slot_id(int slot_id) {
     return slot_id >= kRobotSlotIdMin && slot_id <= kRobotSlotIdMax;
 }
 
-double json_number(const nlohmann::json& j, const char* key, double fallback = 0.0) {
-    if (!j.contains(key))
-        return fallback;
-    const auto& v = j.at(key);
-    if (v.is_number())
-        return v.get<double>();
-    if (v.is_number_integer())
-        return static_cast<double>(v.get<int64_t>());
-    return fallback;
+/** 单槽位写入仅允许 1~15，避免覆盖 0 号只读槽位。 */
+bool is_valid_frame_id(int frame_id) {
+    return frame_id >= kRobotFrameIdMin && frame_id <= kRobotSlotIdMax;
 }
 
 int json_int(const nlohmann::json& j, const char* key, int fallback = 0) {
@@ -2204,269 +2256,344 @@ int json_int(const nlohmann::json& j, const char* key, int fallback = 0) {
     return fallback;
 }
 
-RobotFrameEntry parse_frame_entry(const nlohmann::json& j) {
-    RobotFrameEntry e;
-    e.id = json_int(j, "id", 0);
-    e.x = json_number(j, "x");
-    e.y = json_number(j, "y");
-    e.z = json_number(j, "z");
-    e.a = json_number(j, "a");
-    e.b = json_number(j, "b");
-    e.c = json_number(j, "c");
-    return e;
+nlohmann::json tool_point_to_json(const RobotFrameEntry& e) {
+    return nlohmann::json{{"x", e.x}, {"y", e.y}, {"z", e.z},
+                          {"a", e.a}, {"b", e.b}, {"c", e.c}};
 }
 
-RobotPayloadEntry parse_payload_entry(const nlohmann::json& j) {
-    RobotPayloadEntry e;
-    e.id = json_int(j, "id", 0);
-    e.m = json_number(j, "m");
-    e.mx = json_number(j, "mx");
-    e.my = json_number(j, "my");
-    e.mz = json_number(j, "mz");
-    return e;
+nlohmann::json tool_orientation_to_json(const RobotFrameEntry& e) {
+    return nlohmann::json{{"a", e.a}, {"b", e.b}, {"c", e.c}};
 }
 
-std::vector<RobotFrameEntry> parse_frame_array(const nlohmann::json& db, const char* key) {
-    std::vector<RobotFrameEntry> out;
-    if (!db.contains(key) || !db.at(key).is_array())
-        return out;
-    for (const auto& item : db.at(key)) {
-        if (item.is_object())
-            out.push_back(parse_frame_entry(item));
-    }
-    return out;
+nlohmann::json coordinate_point_to_json(const RobotFrameEntry& e) {
+    return nlohmann::json{{"x", e.x}, {"y", e.y}, {"z", e.z}};
 }
 
-std::vector<RobotPayloadEntry> parse_payload_array(const nlohmann::json& db, const char* key) {
-    std::vector<RobotPayloadEntry> out;
-    if (!db.contains(key) || !db.at(key).is_array())
-        return out;
-    for (const auto& item : db.at(key)) {
-        if (item.is_object())
-            out.push_back(parse_payload_entry(item));
-    }
-    return out;
-}
-
-RobotParameters parse_robot_parameters(const nlohmann::json& db) {
-    RobotParameters p;
-    p.default_tool_id = json_int(db, "defaultToolId");
-    p.default_payload_id = json_int(db, "defaultPayloadId");
-    p.default_coordinate_id = json_int(db, "defaultCoordinateId");
-    p.max_payload = json_number(db, "maxPayload");
-    p.tool = parse_frame_array(db, "Tool");
-    p.payload = parse_payload_array(db, "Payload");
-    p.coordinate = parse_frame_array(db, "Coordinate");
-    return p;
-}
-
-nlohmann::json frame_entry_to_json(const RobotFrameEntry& e) {
-    return nlohmann::json{{"id", e.id},
-                          {"x", e.x},
-                          {"y", e.y},
-                          {"z", e.z},
-                          {"a", e.a},
-                          {"b", e.b},
-                          {"c", e.c}};
-}
-
-nlohmann::json payload_entry_to_json(const RobotPayloadEntry& e) {
-    return nlohmann::json{{"id", e.id}, {"m", e.m}, {"mx", e.mx}, {"my", e.my}, {"mz", e.mz}};
-}
-
-nlohmann::json frames_to_json(const std::vector<RobotFrameEntry>& frames) {
-    nlohmann::json arr = nlohmann::json::array();
-    for (const auto& f : frames)
-        arr.push_back(frame_entry_to_json(f));
-    return arr;
-}
-
-nlohmann::json payloads_to_json(const std::vector<RobotPayloadEntry>& frames) {
-    nlohmann::json arr = nlohmann::json::array();
-    for (const auto& f : frames)
-        arr.push_back(payload_entry_to_json(f));
-    return arr;
-}
-
-/** 直接下发前：序号仅允许 1~15，且不可重复。 */
-bool validate_direct_tool_frames(const std::vector<RobotFrameEntry>& frames, std::string& err) {
+/** 待写入的槽位：序号仅允许 1~15，且不可重复。 */
+bool validate_frame_patches(const std::vector<RobotFrameEntry>& frames, const char* label,
+                            std::string& err) {
     std::unordered_set<int> seen;
     for (const auto& f : frames) {
-        if (!is_valid_slot_id(f.id)) {
-            err = "Tool frame id must be between 1 and 15";
+        if (!is_valid_frame_id(f.id)) {
+            err = std::string(label) + " id must be between 1 and 15";
             return false;
         }
         if (!seen.insert(f.id).second) {
-            err = "Duplicate Tool frame id " + std::to_string(f.id);
+            err = "Duplicate " + std::string(label) + " id " + std::to_string(f.id);
             return false;
         }
     }
     return true;
 }
 
-bool validate_direct_payload_frames(const std::vector<RobotPayloadEntry>& frames, std::string& err) {
-    std::unordered_set<int> seen;
-    for (const auto& f : frames) {
-        if (!is_valid_slot_id(f.id)) {
-            err = "Payload frame id must be between 1 and 15";
+/**
+ * 将若干槽位补丁合并进控制器返回的 16 项表中，保留未涉及槽位及其它字段
+ * （如工具名称、偏置等），用于 `Robot/setTools` / `Robot/setCoordinates` 整表写入。
+ */
+bool merge_frame_table(const nlohmann::json& table, const char* label,
+                       const std::vector<RobotFrameEntry>& patches,
+                       nlohmann::json& out, std::string& err) {
+    if (!table.is_array() || table.size() != 16) {
+        err = std::string(label) + " table from controller must contain 16 entries";
+        return false;
+    }
+
+    out = table;
+    for (const auto& patch : patches) {
+        bool found = false;
+        for (auto& entry : out) {
+            if (!entry.is_object())
+                continue;
+            if (json_int(entry, "id", -1) == patch.id) {
+                entry["id"] = patch.id;
+                entry["x"] = patch.x;
+                entry["y"] = patch.y;
+                entry["z"] = patch.z;
+                entry["a"] = patch.a;
+                entry["b"] = patch.b;
+                entry["c"] = patch.c;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found) {
+            const size_t index = static_cast<size_t>(patch.id);
+            if (index < out.size() && out[index].is_object()) {
+                auto& entry = out[index];
+                if (!entry.contains("id") || json_int(entry, "id", patch.id) == patch.id) {
+                    entry["id"] = patch.id;
+                    entry["x"] = patch.x;
+                    entry["y"] = patch.y;
+                    entry["z"] = patch.z;
+                    entry["a"] = patch.a;
+                    entry["b"] = patch.b;
+                    entry["c"] = patch.c;
+                    found = true;
+                }
+            }
+        }
+
+        if (!found) {
+            err = std::string(label) + " id " + std::to_string(patch.id)
+                  + " not found in controller table";
             return false;
         }
-        if (!seen.insert(f.id).second) {
-            err = "Duplicate Payload frame id " + std::to_string(f.id);
-            return false;
-        }
+    }
+
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i].is_object())
+            out[i]["id"] = static_cast<int>(i);
     }
     return true;
-}
-
-bool patch_frame_by_id(std::vector<RobotFrameEntry>& frames, int frame_id, const RobotFrameEntry& patch,
-                        std::string& err) {
-    for (auto& f : frames) {
-        if (f.id == frame_id) {
-            f = patch;
-            f.id = frame_id;
-            return true;
-        }
-    }
-    err = "Frame id " + std::to_string(frame_id) + " not found in controller parameters";
-    return false;
-}
-
-bool patch_payload_by_id(std::vector<RobotPayloadEntry>& frames, int frame_id, const RobotPayloadEntry& patch,
-                         std::string& err) {
-    for (auto& f : frames) {
-        if (f.id == frame_id) {
-            f = patch;
-            f.id = frame_id;
-            return true;
-        }
-    }
-    err = "Payload id " + std::to_string(frame_id) + " not found in controller parameters";
-    return false;
 }
 
 } // namespace
 
+// --- 19.3 获取工具列表 ---
+Response CodroidController::getTools(int id) {
+    return sendCommand("Robot/getTools", nlohmann::json::object(), id);
+}
+
+// --- 19.4 设置工具列表 ---
+Response CodroidController::setTools(const nlohmann::json& db, int id) {
+    return sendCommand("Robot/setTools", db, id);
+}
+
+// --- 19.5 获取坐标系列表 ---
+Response CodroidController::getCoordinates(int id) {
+    return sendCommand("Robot/getCoordinates", nlohmann::json::object(), id);
+}
+
+// --- 19.6 设置坐标系列表 ---
+Response CodroidController::setCoordinates(const nlohmann::json& db, int id) {
+    return sendCommand("Robot/setCoordinates", db, id);
+}
+
+// --- 19.7 设置默认工具 ---
+Response CodroidController::setDefaultTool(int toolId, int id) {
+    if (!is_valid_slot_id(toolId))
+        return make_local_error(id, "toolId must be between 0 and 15");
+    return sendCommand("Robot/setDefaultTool", toolId, id);
+}
+
+// --- 19.8 设置默认坐标系 ---
+Response CodroidController::setDefaultCoordinate(int coordinateId, int id) {
+    if (!is_valid_slot_id(coordinateId))
+        return make_local_error(id, "coordinateId must be between 0 and 15");
+    return sendCommand("Robot/setDefaultCoordinate", coordinateId, id);
+}
+
+// --- 19.9 设置当前坐标系 ---
+Response CodroidController::setCurrentCoordinateId(int coordinateId, int id) {
+    if (!is_valid_slot_id(coordinateId))
+        return make_local_error(id, "coordinateId must be between 0 and 15");
+    return sendCommand("Robot/SetCurrentCoordinateId", coordinateId, id);
+}
+
+// --- 19.10 获取当前工具 ---
+Response CodroidController::getCurrentTool(int id) {
+    return sendCommand("Robot/getCurrentToolAsJsonString", nlohmann::json::object(), id);
+}
+
+// --- 19.11 获取法兰位姿 ---
+Response CodroidController::getFlangePosition(int id) {
+    return sendCommand("Robot/GetFlangePosition", nlohmann::json::object(), id);
+}
+
+// --- 19.12 工具四点标定 ---
+Response CodroidController::calibrateToolFourPoint(const std::vector<RobotFrameEntry>& points, int id) {
+    if (points.size() != 4)
+        return make_local_error(id, "ToolCalibrationFourPoint requires exactly 4 points");
+
+    nlohmann::json db = nlohmann::json::array();
+    for (const auto& p : points)
+        db.push_back(tool_point_to_json(p));
+    return sendCommand("Robot/ToolCalibrationFourPoint", db, id);
+}
+
+// --- 19.13 工具一点姿态标定 ---
+Response CodroidController::calibrateToolOnePoint(const RobotFrameEntry& point, int id) {
+    nlohmann::json db = nlohmann::json::array();
+    db.push_back(tool_orientation_to_json(point));
+    return sendCommand("Robot/ToolCalibrationOnePoint", db, id);
+}
+
+// --- 19.14 用户坐标系三点标定 ---
+Response CodroidController::calibrateUserCoordinate(const std::vector<RobotFrameEntry>& points, int id) {
+    if (points.size() != 3)
+        return make_local_error(id, "CoordinateCalibration requires exactly 3 points");
+
+    nlohmann::json db = nlohmann::json::array();
+    for (const auto& p : points)
+        db.push_back(coordinate_point_to_json(p));
+    return sendCommand("Robot/CoordinateCalibration", db, id);
+}
+
+// --- 19.15 读取机器人设置参数 ---
 Response CodroidController::getRobotParameter(int id) {
-    return sendCommand("Robot/GetRobotParameter", nlohmann::json::object(), id);
+    // 协议 2.2.9：工具表与用户坐标系列表分开读取；未定义负载表读取接口。
+    Response tools = getTools(NextRequestId());
+    if (!tools.error_msg.empty()) {
+        tools.id = id;
+        return tools;
+    }
+
+    Response coords = getCoordinates(NextRequestId());
+    if (!coords.error_msg.empty()) {
+        coords.id = id;
+        return coords;
+    }
+
+    Response out;
+    out.id = id;
+    out.ty = "Robot/getRobotParameter";
+    out.db = nlohmann::json::object();
+    out.db["defaultToolId"] = json_int(tools.db, "defaultToolId", 0);
+    out.db["Tool"] = (tools.db.contains("Tool") && tools.db["Tool"].is_array())
+                         ? tools.db["Tool"]
+                         : nlohmann::json::array();
+    out.db["defaultCoordinateId"] = json_int(coords.db, "defaultCoordinateId", 0);
+    out.db["Coordinate"] = (coords.db.contains("Coordinate") && coords.db["Coordinate"].is_array())
+                               ? coords.db["Coordinate"]
+                               : nlohmann::json::array();
+    out.raw_json = "{\"getTools\":" + tools.raw_json + ",\"getCoordinates\":" + coords.raw_json + "}";
+    return out;
 }
 
+// --- 19.16 保存机器人设置参数 ---
 Response CodroidController::saveRobotParameter(const nlohmann::json& db, int id) {
-    return sendCommand("Robot/SaveRobotParameter", db, id);
+    if (!db.is_object())
+        return make_local_error(id, "SaveRobotParameter requires a JSON object");
+
+    if (db.contains("Payload") || db.contains("defaultPayloadId") || db.contains("maxPayload"))
+        return make_local_error(id, "Protocol 2.2.9 does not provide payload table/default payload APIs");
+
+    if (db.contains("Tool"))
+        return setTools(db, id);
+    if (db.contains("Coordinate"))
+        return setCoordinates(db, id);
+    if (db.contains("defaultToolId"))
+        return setDefaultTool(json_int(db, "defaultToolId", 0), id);
+    if (db.contains("defaultCoordinateId"))
+        return setDefaultCoordinate(json_int(db, "defaultCoordinateId", 0), id);
+
+    return make_local_error(
+        id, "SaveRobotParameter: supported fields are Tool, Coordinate, defaultToolId, defaultCoordinateId");
 }
 
-Response CodroidController::setDefaultPayloadId(int payloadId, int id) {
-    if (!is_valid_slot_id(payloadId))
-        return make_local_error(id, "defaultPayloadId must be between 1 and 15");
-    nlohmann::json db;
-    db["defaultPayloadId"] = payloadId;
-    return saveRobotParameter(db, id);
+// --- 19.17 设置默认负载编号 ---
+Response CodroidController::setDefaultPayloadId(int /*payloadId*/, int id) {
+    return make_local_error(
+        id, "Protocol 2.2.9 does not define a default-payload API; use setPayload (Robot/setPayload)");
 }
 
+// --- 19.18 设置默认工具编号 ---
 Response CodroidController::setDefaultToolId(int toolId, int id) {
     if (!is_valid_slot_id(toolId))
-        return make_local_error(id, "defaultToolId must be between 1 and 15");
-    nlohmann::json db;
-    db["defaultToolId"] = toolId;
-    return saveRobotParameter(db, id);
+        return make_local_error(id, "defaultToolId must be between 0 and 15");
+    return setDefaultTool(toolId, id);
 }
 
+// --- 19.19 设置默认用户坐标系编号 ---
 Response CodroidController::setDefaultCoordinateId(int coordinateId, int id) {
     if (!is_valid_slot_id(coordinateId))
-        return make_local_error(id, "defaultCoordinateId must be between 1 and 15");
-    nlohmann::json db;
-    db["defaultCoordinateId"] = coordinateId;
-    return saveRobotParameter(db, id);
+        return make_local_error(id, "defaultCoordinateId must be between 0 and 15");
+    return setDefaultCoordinate(coordinateId, id);
 }
 
+// --- 19.20 写入工具坐标系表 ---
 Response CodroidController::saveToolFrames(const std::vector<RobotFrameEntry>& frames, int id) {
+    // 0 号槽位只读：传入整表时忽略 id 0，保留控制器当前值。
+    std::vector<RobotFrameEntry> patches;
+    patches.reserve(frames.size());
+    for (const auto& f : frames) {
+        if (f.id != 0)
+            patches.push_back(f);
+    }
+
     std::string err;
-    if (!validate_direct_tool_frames(frames, err))
+    if (!validate_frame_patches(patches, "Tool", err))
         return make_local_error(id, err);
+
+    Response current = getTools(NextRequestId());
+    if (!current.error_msg.empty()) {
+        current.id = id;
+        return current;
+    }
+    if (!current.db.contains("Tool") || !current.db["Tool"].is_array())
+        return make_local_error(id, "Robot/getTools response is missing Tool");
+
+    nlohmann::json table;
+    if (!merge_frame_table(current.db["Tool"], "Tool", patches, table, err))
+        return make_local_error(id, err);
+
     nlohmann::json db;
-    db["Tool"] = frames_to_json(frames);
-    return saveRobotParameter(db, id);
+    db["Tool"] = std::move(table);
+    db["defaultToolId"] = json_int(current.db, "defaultToolId", 0);
+    return setTools(db, id);
 }
 
+// --- 19.21 修改单个工具坐标系 ---
 Response CodroidController::setToolFrame(int frame_id, const RobotFrameEntry& frame, int id) {
-    if (!is_valid_slot_id(frame_id))
+    if (!is_valid_frame_id(frame_id))
         return make_local_error(id, "Tool frame id must be between 1 and 15");
 
-    const int get_id = NextRequestId();
-    Response got = getRobotParameter(get_id);
-    if (!got.error_msg.empty())
-        return got;
-
-    RobotParameters params = parse_robot_parameters(got.db);
     RobotFrameEntry patch = frame;
     patch.id = frame_id;
+    return saveToolFrames({patch}, id);
+}
+
+// --- 19.22 写入负载坐标系表 ---
+Response CodroidController::savePayloadFrames(const std::vector<RobotPayloadEntry>& /*frames*/, int id) {
+    return make_local_error(id, "Protocol 2.2.9 does not provide payload table write APIs");
+}
+
+// --- 19.23 修改单个负载坐标系 ---
+Response CodroidController::setPayloadFrame(int /*frame_id*/, const RobotPayloadEntry& /*frame*/, int id) {
+    return make_local_error(id, "Protocol 2.2.9 does not provide payload table write APIs");
+}
+
+// --- 19.24 写入用户坐标系表 ---
+Response CodroidController::saveUserCoordinateFrames(const std::vector<RobotFrameEntry>& frames, int id) {
+    // 0 号槽位（世界坐标系）只读：传入整表时忽略 id 0，保留控制器当前值。
+    std::vector<RobotFrameEntry> patches;
+    patches.reserve(frames.size());
+    for (const auto& f : frames) {
+        if (f.id != 0)
+            patches.push_back(f);
+    }
+
     std::string err;
-    if (!patch_frame_by_id(params.tool, frame_id, patch, err))
+    if (!validate_frame_patches(patches, "Coordinate", err))
+        return make_local_error(id, err);
+
+    Response current = getCoordinates(NextRequestId());
+    if (!current.error_msg.empty()) {
+        current.id = id;
+        return current;
+    }
+    if (!current.db.contains("Coordinate") || !current.db["Coordinate"].is_array())
+        return make_local_error(id, "Robot/getCoordinates response is missing Coordinate");
+
+    nlohmann::json table;
+    if (!merge_frame_table(current.db["Coordinate"], "Coordinate", patches, table, err))
         return make_local_error(id, err);
 
     nlohmann::json db;
-    db["Tool"] = frames_to_json(params.tool);
-    return saveRobotParameter(db, id);
+    db["Coordinate"] = std::move(table);
+    db["defaultCoordinateId"] = json_int(current.db, "defaultCoordinateId", 0);
+    return setCoordinates(db, id);
 }
 
-Response CodroidController::savePayloadFrames(const std::vector<RobotPayloadEntry>& frames, int id) {
-    std::string err;
-    if (!validate_direct_payload_frames(frames, err))
-        return make_local_error(id, err);
-    nlohmann::json db;
-    db["Payload"] = payloads_to_json(frames);
-    return saveRobotParameter(db, id);
-}
-
-Response CodroidController::setPayloadFrame(int frame_id, const RobotPayloadEntry& frame, int id) {
-    if (!is_valid_slot_id(frame_id))
-        return make_local_error(id, "Payload frame id must be between 1 and 15");
-
-    const int get_id = NextRequestId();
-    Response got = getRobotParameter(get_id);
-    if (!got.error_msg.empty())
-        return got;
-
-    RobotParameters params = parse_robot_parameters(got.db);
-    RobotPayloadEntry patch = frame;
-    patch.id = frame_id;
-    std::string err;
-    if (!patch_payload_by_id(params.payload, frame_id, patch, err))
-        return make_local_error(id, err);
-
-    nlohmann::json db;
-    db["Payload"] = payloads_to_json(params.payload);
-    return saveRobotParameter(db, id);
-}
-
+// --- 19.25 修改单个用户坐标系 ---
 Response CodroidController::setUserCoordinateFrame(int frame_id, const RobotFrameEntry& frame, int id) {
-    if (!is_valid_slot_id(frame_id))
+    if (!is_valid_frame_id(frame_id))
         return make_local_error(id, "User coordinate id must be between 1 and 15");
 
-    const int get_id = NextRequestId();
-    Response got = getRobotParameter(get_id);
-    if (!got.error_msg.empty())
-        return got;
-
-    RobotParameters params = parse_robot_parameters(got.db);
     RobotFrameEntry patch = frame;
     patch.id = frame_id;
-    std::string err;
-    if (!patch_frame_by_id(params.coordinate, frame_id, patch, err))
-        return make_local_error(id, err);
-
-    nlohmann::json db;
-    db["Coordinate"] = frames_to_json(params.coordinate);
-    return saveRobotParameter(db, id);
-}
-
-Response CodroidController::saveUserCoordinateFrames(const std::vector<RobotFrameEntry>& frames, int id) {
-    std::string err;
-    if (!validate_direct_tool_frames(frames, err))
-        return make_local_error(id, err);
-    nlohmann::json db;
-    db["Coordinate"] = frames_to_json(frames);
-    return saveRobotParameter(db, id);
+    return saveUserCoordinateFrames({patch}, id);
 }
 
 /**

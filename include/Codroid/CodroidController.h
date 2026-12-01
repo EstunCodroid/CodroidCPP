@@ -104,7 +104,16 @@ public:
     Response sendCommand(const std::string& type, const json& data, int id);
 
     /**
-     * @brief 为并发 `sendCommand` 生成唯一请求 id（原子递增，与 C# NextId 对齐）。
+     * @brief 发送力控 action 指令（力控工艺包协议）：请求帧 `{"id","action","ty","db"}`，其中 `ty = "Robot/" + action`。
+     * @param action 动作名，如 `"initForceCtrl"`、`"getForceState"`。
+     * @param data 指令数据，JSON 格式，根据不同指令类型具体定义。
+     * @param id 请求 ID。
+     * @param timeout_ms 等待响应超时（默认 10000 ms）；零力校准等长耗时指令可放宽。
+     */
+    Response sendActionCommand(const std::string& action, const json& data, int id, int timeout_ms = 10000);
+
+    /**
+     * @brief 为并发 `sendCommand` 生成唯一请求 id
      * @note 多线程发指令时请使用本方法，勿手写重复 id。
      */
     int NextRequestId();
@@ -404,6 +413,23 @@ public:
                                    const std::vector<double>& coor2, const std::vector<double>& tool2,
                                    int id = 1);
 
+    // --- 10.5 关节偏移计算接口 ---
+    /** @brief @~english Calculate relative joint pose: add offsets per axis in joint space (manual 3.4.15 `jointRel`) @~chinese 关节偏移计算：关节角与偏移量逐轴相加（指令手册 3.4.15 `jointRel`）
+     * @~english
+     * @param jp Current joint angles [j1..j6] in degrees.
+     * @param offset Joint offsets [d1..d6] in degrees; must have the same length as `jp`.
+     * @param id Request ID.
+     * @~chinese
+     * @param jp 当前关节角 [j1..j6]（度）。
+     * @param offset 关节偏移量 [d1..d6]（度），长度须与 `jp` 一致。
+     * @param id 请求 ID。
+     * @return @~english  Offset joint angles [j1..j6] in degrees.
+     *         @~chinese  偏移后的关节角 [j1..j6]（度）。
+     */
+    std::vector<double> calculateRelativeJointPose(const std::vector<double>& jp,
+                                                   const std::vector<double>& offset,
+                                                   int id = 1);
+
     // --- 11.1 点动 ---
     /** @brief @~english Perform a jog operation on the robot @~chinese 对机器人执行点动操作
      * @~english
@@ -651,15 +677,17 @@ public:
     Response resumeMove(int id = 1);
 
     // --- 11.11 停止运动 ---
-    /** @brief @~english Stop the current movement of the robot immediately @~chinese 立即停止机器人当前的运动
+    /** @brief @~english Stop the current movement of the robot; blocks for time + 255 ms @~chinese 停止机器人当前的运动；阻塞 time + 255 毫秒
      * @~english
+     * @param time Stop (deceleration) time in milliseconds, sent to the controller.
      * @param id Request ID.
      * @~chinese
+     * @param time 停止（减速）时间，单位毫秒，随指令发送给控制器。
      * @param id 请求 ID。
      * @return @~english  Response object containing the result of the command execution.
      *         @~chinese  包含指令执行结果的响应对象。
      */
-    Response stopMove(int id = 1);
+    Response stopMove(int time = 0, int id = 1);
 
     // --- 12.1 上使能 ---
     /** @brief @~english Switch on the robot @~chinese 上使能机器人
@@ -1032,60 +1060,90 @@ public:
     // --- 19.1 设置碰撞灵敏度 ---
     /** @brief @~english Set the collision sensitivity level on the robot @~chinese 设置机器人上的碰撞灵敏度等级
      * @~english
-     * @param level Collision sensitivity level (0-5).
+     * @param level Collision sensitivity level (0-100).
      * @param id Request ID.
      * @~chinese
-     * @param level 碰撞灵敏度等级（0-5）。
+     * @param level 碰撞灵敏度等级（0-100）。
      * @param id 请求 ID。
      * @return @~english  Response object containing the result of the command execution.
      *         @~chinese  包含指令执行结果的响应对象。
      */
     Response setCollisionSensitivity(int level, int id = 1);
 
-    /** @brief 运行时切换当前负载（`Robot/setPayload`，1~15）。与 `setDefaultPayloadId` 不同。 */
+    // --- 19. 机器人设置（协议 2.2.9）---
+
+    /** @brief 运行时切换当前负载（`Robot/setPayload`），0~15。 */
     Response setPayload(int payloadId, int id = 1);
 
-    // --- 19.2~19.7 机器人设置界面参数（SaveRobotParameter / GetRobotParameter）---
+    /** @brief 读取工具表（`Robot/getTools`）：`db` 含 `defaultToolId` 与 16 项 `Tool`。 */
+    Response getTools(int id = 1);
+    /** @brief 整表写入工具表（`Robot/setTools`）：`db.Tool` 必须为 16 项。 */
+    Response setTools(const json& db, int id = 1);
 
-    /** @brief 获取设置界面参数（`Robot/GetRobotParameter`）。 */
+    /** @brief 读取用户坐标系列表（`Robot/getCoordinates`）：`db` 含 `defaultCoordinateId` 与 16 项 `Coordinate`。 */
+    Response getCoordinates(int id = 1);
+    /** @brief 整表写入用户坐标系列表（`Robot/setCoordinates`）：`db.Coordinate` 必须为 16 项。 */
+    Response setCoordinates(const json& db, int id = 1);
+
+    /** @brief 设置默认工具（`Robot/setDefaultTool`），0~15。 */
+    Response setDefaultTool(int toolId, int id = 1);
+    /** @brief 设置默认用户坐标系（`Robot/setDefaultCoordinate`），0~15。 */
+    Response setDefaultCoordinate(int coordinateId, int id = 1);
+    /** @brief 切换运行时当前用户坐标系（`Robot/SetCurrentCoordinateId`），0~15。 */
+    Response setCurrentCoordinateId(int coordinateId, int id = 1);
+
+    /** @brief 读取运行时当前工具 TCP（`Robot/getCurrentToolAsJsonString`）。 */
+    Response getCurrentTool(int id = 1);
+    /** @brief 读取法兰位姿（`Robot/GetFlangePosition`，空工具/世界坐标系）。 */
+    Response getFlangePosition(int id = 1);
+
+    /** @brief 四点法工具 TCP 标定（`Robot/ToolCalibrationFourPoint`），仅返回计算结果。 */
+    Response calibrateToolFourPoint(const std::vector<RobotFrameEntry>& points, int id = 1);
+    /** @brief 一点法工具姿态标定（`Robot/ToolCalibrationOnePoint`），仅返回计算结果。 */
+    Response calibrateToolOnePoint(const RobotFrameEntry& point, int id = 1);
+    /** @brief 三点法用户坐标系标定（`Robot/CoordinateCalibration`），仅返回计算结果。 */
+    Response calibrateUserCoordinate(const std::vector<RobotFrameEntry>& points, int id = 1);
+
+    // --- 19.2~19.7 兼容封装 ---
+    // 协议 2.2.9 未定义负载表（m/mx/my/mz）读写与默认负载设置，相关方法保留签名但返回本地错误。
+
+    /** @brief 组合读取工具表与用户坐标系列表（`Robot/getTools` + `Robot/getCoordinates`）。 */
     Response getRobotParameter(int id = 1);
 
-    /** @brief 保存设置界面参数（`Robot/SaveRobotParameter`），@p db 为协议 `db` 对象。 */
+    /** @brief 按 `db` 中的单一字段转发到对应 2.2.9 接口（Tool/Coordinate/defaultToolId/defaultCoordinateId）。 */
     Response saveRobotParameter(const json& db, int id = 1);
 
-    /** @brief 设置默认负载编号（仅下发 `defaultPayloadId`，1~15）。 */
+    /** @brief 已废弃：协议 2.2.9 未定义默认负载接口。 */
     Response setDefaultPayloadId(int payloadId, int id = 1);
 
-    /** @brief 设置默认工具坐标系编号（仅下发 `defaultToolId`，1~15）。 */
+    /** @brief 设置默认工具坐标系编号（`Robot/setDefaultTool`，0~15）。 */
     Response setDefaultToolId(int toolId, int id = 1);
 
-    /** @brief 设置默认用户坐标系编号（仅下发 `defaultCoordinateId`，1~15）。 */
+    /** @brief 设置默认用户坐标系编号（`Robot/setDefaultCoordinate`，0~15）。 */
     Response setDefaultCoordinateId(int coordinateId, int id = 1);
 
-    /** @brief 直接下发完整工具坐标系表（`Tool` 数组，协议 19.4）。 */
+    /** @brief 整表写入工具坐标系（与控制器当前 16 槽位合并后 `Robot/setTools`）。 */
     Response saveToolFrames(const std::vector<RobotFrameEntry>& frames, int id = 1);
 
     /**
-     * @brief 修改单个工具坐标系（先 Get 再改指定 id 后 Save；@p frame_id 为 1~15）。
+     * @brief 修改单个工具坐标系（先 `getTools` 再合并后 `setTools`；@p frame_id 为 1~15）。
      * @param frame_id 1~15
      */
     Response setToolFrame(int frame_id, const RobotFrameEntry& frame, int id = 1);
 
-    /** @brief 直接下发完整负载坐标系表（`Payload` 数组，协议 19.5）。 */
+    /** @brief 已废弃：协议 2.2.9 未定义负载表写入接口。 */
     Response savePayloadFrames(const std::vector<RobotPayloadEntry>& frames, int id = 1);
 
-    /**
-     * @brief 修改单个负载坐标系（先 Get 再改指定 id 后 Save；@p frame_id 为 1~15）。
-     * @param frame_id 1~15
-     */
+    /** @brief 已废弃：协议 2.2.9 未定义负载表写入接口。 */
     Response setPayloadFrame(int frame_id, const RobotPayloadEntry& frame, int id = 1);
 
     /**
-     * @brief 修改单个用户坐标系（先 Get 再改指定 id 后 Save；@p frame_id 为 1~15）。
+     * @brief 修改单个用户坐标系（先 `getCoordinates` 再合并后 `setCoordinates`；@p frame_id 为 1~15）。
      * @param frame_id 1~15
      */
     Response setUserCoordinateFrame(int frame_id, const RobotFrameEntry& frame, int id = 1);
-    /** @brief 直接下发完整用户坐标系表（19.6）。 */
+
+    /** @brief 整表写入用户坐标系（与控制器当前 16 槽位合并后 `Robot/setCoordinates`）。 */
     Response saveUserCoordinateFrames(const std::vector<RobotFrameEntry>& frames, int id = 1);
 
     // ==========================================
@@ -1213,6 +1271,10 @@ private:
     std::mutex cri_handler_mtx_;
     CriDataReceivedHandler cri_data_received_handler_;
     bool throw_on_command_error_{false};
+
+    /** 发送一条 TCP JSON 请求；@p action 非空时额外写入 `action` 字段（力控 action 指令）。 */
+    Response sendRequest_(const std::string& type, const json& data, int id, int timeout_ms,
+                          const std::string& action);
 
     bool connectTcpOnly(const std::string& ip, int port);
     void stopCriUdpReceiver_();

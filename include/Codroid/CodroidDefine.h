@@ -608,7 +608,7 @@ namespace Codroid {
     };
 
     // ========================================================================
-    // 5. 机器人设置参数 (Robot/GetRobotParameter & Robot/SaveRobotParameter)
+    // 5. 机器人设置参数（协议 2.2.9：Robot/getTools、setTools、getCoordinates、setCoordinates）
     // ========================================================================
 
     /** @brief 本 SDK 对外 TCP/UDP 接口统一要求的控制器固件最低版本（≥，含本号）。 */
@@ -618,8 +618,8 @@ namespace Codroid {
     inline constexpr const char* RobotParameterMinFirmware = MinControllerFirmware;
 
     /**
-     * @brief 工具坐标系或用户坐标系表中的一帧（协议 19.4 / 19.6）。
-     * @note 对外设置序号 1~15；控制器 0 号槽位只读且恒为 0，SDK 不提供对 0 号的写接口。
+     * @brief 工具坐标系或用户坐标系表中的一帧（协议 2.2.9）。
+     * @note 单槽位写入序号 1~15；0 号槽位（无工具 / 世界坐标系）只读，整表写入时由 SDK 保留控制器原值。
      */
     struct RobotFrameEntry {
         int id = 0;
@@ -631,7 +631,10 @@ namespace Codroid {
         double c = 0.0;
     };
 
-    /** @brief 负载坐标系表中的一帧（协议 19.5：质量 m 与质心 mx,my,mz）。 */
+    /**
+     * @brief 负载坐标系表中的一帧（质量 m 与质心 mx,my,mz）。
+     * @note 协议 2.2.9 未定义负载表读写接口；该类型仅为兼容旧 API 保留。
+     */
     struct RobotPayloadEntry {
         int id = 0;
         double m = 0.0;
@@ -641,8 +644,8 @@ namespace Codroid {
     };
 
     /**
-     * @brief `Robot/GetRobotParameter` 返回的完整机器人设置参数快照。
-     * 修改后通过 `SaveRobotParameter` 或分项 `Set*` / `Save*Frames` 写回。
+     * @brief `Robot/getTools` + `Robot/getCoordinates` 组合的机器人设置参数快照。
+     * @note 协议 2.2.9 未定义负载表读取，`payload` 为空、`default_payload_id` / `max_payload` 为 0。
      */
     struct RobotParameters {
         int default_tool_id = 0;

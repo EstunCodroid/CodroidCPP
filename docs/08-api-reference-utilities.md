@@ -357,6 +357,34 @@ std::cout << std::endl;
 
 ---
 
+### CalculateRelativeJointPose
+
+```cpp
+std::vector<double> CalculateRelativeJointPose(const std::vector<double>& jp,
+                                               const std::vector<double>& offset,
+                                               int id = 1);
+```
+
+关节偏移计算（指令手册 3.4.15 `jointRel`）：关节空间逐轴相加 `newJp = jp + offset`，由控制器计算并返回偏移后的关节角。
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `jp` | `const std::vector<double>&` | -- | 当前关节角 `[j1..j6]`（度） |
+| `offset` | `const std::vector<double>&` | -- | 关节偏移量 `[d1..d6]`（度），与 `jp` 逐轴相加 |
+| `id` | `int` | 1 | 请求 ID |
+
+**返回值：** `std::vector<double>` -- 偏移后的关节角 `[j1..j6]`（度）
+
+**异常：** `jp` 与 `offset` 长度不一致、控制器返回错误或响应解析失败时抛 `CodroidException`
+
+```cpp
+auto newJp = robot.CalculateRelativeJointPose(
+    {0, 0, 90, 0, 90, 0},
+    {90, 0, 0, 0, 0, 0});   // 结果 [90, 0, 90, 0, 90, 0]
+```
+
+---
+
 ## 控制台 UTF-8
 
 ### ConsoleUtf8

@@ -1,9 +1,9 @@
 /**
  * @file 06_robot_parameters.cpp
- * @brief 演示 19.2~19.7 机器人设置参数 API（Get/SaveRobotParameter）。
+ * @brief 演示协议 2.2.9 机器人设置接口（getTools/setTools/getCoordinates/setCoordinates）。
  *
  * 流程：连接 -> 读取当前参数 -> 演示默认编号与单槽位修改 -> 读回校验 -> 恢复原值。
- * 单槽位修改（SetToolFrame 等）会先 Get 再 patch，其它编号不会被改写；对外接口序号仅 1~15。
+ * 单槽位修改（SetToolFrame 等）会先 getTools 再合并写回，其它槽位不会被改写；单槽位写入序号仅 1~15。
  *
  * 固件要求：控制器版本 ≥ 2.3.3.43（与本 SDK 全部接口一致）。
  *
@@ -83,8 +83,8 @@ void print_summary(const ClientRobotParameters& p) {
 int main() {
     Codroid::InitConsoleUtf8();
 
-    const std::string robot_ip = "192.168.8.136";
-    const std::string local_ip = "192.168.8.150";
+    const std::string robot_ip = "192.168.1.136";
+    const std::string local_ip = "192.168.1.150";
 
     Codroid::CodroidClient robot;
     if (!robot.ConnectRemoteAndSwitchOn(robot_ip, 9001, local_ip)) {
@@ -92,7 +92,7 @@ int main() {
         return 1;
     }
 
-    // 19.7 读取设置界面参数
+    // 2.2.9.3 / 2.2.9.7 读取工具表与用户坐标系列表
     const auto before = robot.GetRobotParameters(robot.NextRequestId());
     if (!before.valid) {
         std::cerr << "GetRobotParameters failed (check connection / firmware >= 2.3.3.43)\n";
@@ -102,15 +102,19 @@ int main() {
     std::cout << "Initial parameters:\n";
     print_summary(before);
 
-    // // 19.2 / 19.3 / 19.6：仅下发默认编号字段（此处写回与读取相同，等价于确认接口可用）
-    // print_result("SetDefaultPayloadId",
-    //              robot.SetDefaultPayloadId(before.default_payload_id+1, robot.NextRequestId()));
+    // 2.2.9.6 / 2.2.9.11：读取运行时当前工具与法兰位姿（只读）
+    if (auto current_tool = robot.GetCurrentTool(robot.NextRequestId()))
+        print_frame("Current tool", *current_tool);
+    if (auto flange = robot.GetFlangePosition(robot.NextRequestId()))
+        print_frame("Flange", *flange);
+
+    // // 2.2.9.5 / 2.2.9.9：仅下发默认编号字段（此处写回与读取相同，等价于确认接口可用）
     // print_result("SetDefaultToolId",
     //              robot.SetDefaultToolId(before.default_tool_id+1, robot.NextRequestId()));
     // print_result("SetDefaultUserCoordinateId",
     //              robot.SetDefaultUserCoordinateId(before.default_coordinate_id+1, robot.NextRequestId()));
 
-    // 19.4：修改 2 号工具坐标系（先 Get 再 patch，演示后恢复）
+    // 2.2.9.4：修改 2 号工具坐标系（先 getTools 再合并写回，演示后恢复）
     constexpr int kDemoToolId = 2;
     const auto orig_tool2 = find_frame(before.tool, kDemoToolId);
     if (!orig_tool2) {
@@ -132,22 +136,10 @@ int main() {
         //              robot.SetToolFrame(kDemoToolId, *orig_tool2, robot.NextRequestId()));
     }
 
-    // 19.5：修改 1 号负载坐标系（演示后恢复）
-    constexpr int kDemoPayloadId = 1;
-    const auto orig_payload1 = find_payload(before.payload, kDemoPayloadId);
-    if (!orig_payload1) {
-        std::cerr << "Payload id " << kDemoPayloadId << " not found\n";
-    } else {
-        ClientRobotPayload demo_payload = *orig_payload1;
-        demo_payload.m = orig_payload1->m + 0.1;
+    // 2.2.9：协议未定义负载表读写接口（只有 Robot/setPayload 按 id 选择负载），
+    // 因此不再演示 SetPayloadFrame / SavePayloadFrames。
 
-        print_result("SetPayloadFrame",
-                     robot.SetPayloadFrame(kDemoPayloadId, demo_payload, robot.NextRequestId()));
-        // print_result("SetPayloadFrame restore",
-        //              robot.SetPayloadFrame(kDemoPayloadId, *orig_payload1, robot.NextRequestId()));
-    }
-
-    // 19.6：修改 2 号用户坐标系（默认编号已单独设置；此处只改数值，演示后恢复）
+    // 2.2.9.8：修改 2 号用户坐标系（默认编号已单独设置；此处只改数值，演示后恢复）
     constexpr int kDemoCoorId = 2;
     const auto orig_coor2 = find_frame(before.coordinate, kDemoCoorId);
     if (!orig_coor2) {
@@ -162,11 +154,11 @@ int main() {
         //              robot.SetUserCoordinateFrame(kDemoCoorId, *orig_coor2, robot.NextRequestId()));
     }
 
-    // // 19.4 / 19.5 整表直接下发：用当前快照原样 Save，等价于“全表回写”连通性测试（不改动数值）
+    // // 2.2.9.4 / 2.2.9.8 整表写回：用当前快照原样 Save，等价于“全表回写”连通性测试（不改动数值）
     // print_result("SaveToolFrames (round-trip)",
     //              robot.SaveToolFrames(before.tool, robot.NextRequestId()));
-    // print_result("SavePayloadFrames (round-trip)",
-    //              robot.SavePayloadFrames(before.payload, robot.NextRequestId()));
+    // print_result("SaveUserCoordinateFrames (round-trip)",
+    //              robot.SaveUserCoordinateFrames(before.coordinate, robot.NextRequestId()));
 
     const auto after = robot.GetRobotParameters(robot.NextRequestId());
     if (after.valid) {

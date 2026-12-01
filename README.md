@@ -1,6 +1,6 @@
 # Codroid C++ SDK
 
-Codroid C++ SDK 提供一套 C++ 接口，用于连接 Codroid 控制器并完成上电、运动、IO、寄存器、实时状态读取和 CRI 实时轨迹下发。
+Codroid C++ SDK 提供一套 C++ 接口，用于连接 Codroid 控制器并完成上电、运动、IO、寄存器、力控、实时状态读取和 CRI 实时轨迹下发。
 
 首页按实际接入顺序组织：准备网络，编译 SDK，跑通第一个示例，再接入业务程序。
 
@@ -8,6 +8,7 @@ Codroid C++ SDK 提供一套 C++ 接口，用于连接 Codroid 控制器并完�
 
 - **SDK 手册（中文）**：[docs/CodroidCPP-SDK-Manual-v2.1.10-zh.md](docs/CodroidCPP-SDK-Manual-v2.1.10-zh.md)
 - **SDK Manual (English)**：[docs/CodroidCPP-SDK-Manual-v2.1.10-en.md](docs/CodroidCPP-SDK-Manual-v2.1.10-en.md)
+- **力控 API 参考**：[docs/09-api-reference-force-control.md](docs/09-api-reference-force-control.md)
 
 ## 1. 准备控制器网络
 
@@ -292,6 +293,9 @@ robot.StopDrag();
 ```cpp
 auto fk_result = robot.ForwardKinematics(Codroid::FKParams({0, 0, 90, 0, 90, 0}));
 auto ik_result = robot.InverseKinematics(Codroid::IKParams({400, 200, 500, 180, 0, 90}));
+// 关节偏移：逐轴相加 newJp = jp + offset（结果由控制器返回）
+auto joint_rel = robot.CalculateRelativeJointPose({0, 0, 90, 0, 90, 0},
+                                                  {90, 0, 0, 0, 0, 0});
 ```
 
 ### 坐标系转换（v2.1.7+）
@@ -507,6 +511,8 @@ robot.SetCriDataReceived([](const Codroid::ClientRealtimeState& state) {
 - `examples_client/05_cri_trajectory.cpp`：CRI 实时控制最小轨迹
 - `examples_client/06_robot_parameters.cpp`：机器人设置（工具/负载/坐标系）
 - `examples_client/07_sync_motion.cpp`：阻塞式运动 API（`*Sync` + `MotionWaitOptions`）
+- `examples_client/08_calculate_relative_joint_pose.cpp`：关节偏移计算（`Robot/calculateRelativeJointPose`）
+- `examples_client/09_force_control.cpp`：力控 API（零力校准、柔顺/恒力/接触/搜孔、状态读取）
 - `examples/`：SDK 内部/兼容示例，包含旧接口用法
 
 ## 11. 常见问题

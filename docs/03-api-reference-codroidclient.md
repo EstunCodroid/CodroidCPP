@@ -879,13 +879,14 @@ CommandResult ResumeRobotMotion(int id = 1);
 ### StopRobotMove
 
 ```cpp
-CommandResult StopRobotMove(int id = 1);
+CommandResult StopRobotMove(int time = 0, int id = 1);
 ```
 
-立即停止当前运动。
+停止当前运动（`Robot/stop`）。指令下发后阻塞 `time + 255` 毫秒再返回，确保机器人已完全停稳。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
+| `time` | `int` | 0 | 停止（减速）时间，单位毫秒，随指令下发控制器 |
 | `id` | `int` | 1 | 请求 ID |
 
 **返回值：** `CommandResult` -- 控制器响应
@@ -1851,6 +1852,34 @@ auto newPose = robot.CalculateRelativePose(params);
 
 ---
 
+### CalculateRelativeJointPose
+
+```cpp
+std::vector<double> CalculateRelativeJointPose(const std::vector<double>& jp,
+                                               const std::vector<double>& offset,
+                                               int id = 1);
+```
+
+关节偏移计算（指令手册 3.4.15 `jointRel`）：关节空间逐轴相加 `newJp = jp + offset`，由控制器计算并返回偏移后的关节角。
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `jp` | `const std::vector<double>&` | -- | 当前关节角 `[j1..j6]`（度） |
+| `offset` | `const std::vector<double>&` | -- | 关节偏移量 `[d1..d6]`（度），与 `jp` 逐轴相加 |
+| `id` | `int` | 1 | 请求 ID |
+
+**返回值：** `std::vector<double>` -- 偏移后的关节角 `[j1..j6]`（度）
+
+**异常：** `jp` 与 `offset` 长度不一致、控制器返回错误或响应解析失败时抛 `CodroidException`
+
+```cpp
+auto newJp = robot.CalculateRelativeJointPose(
+    {0, 0, 90, 0, 90, 0},
+    {90, 0, 0, 0, 0, 0});   // 结果 [90, 0, 90, 0, 90, 0]
+```
+
+---
+
 ## 主题订阅
 
 ### SubscribePublishTopic
@@ -2217,121 +2246,4 @@ CommandResult SetCollisionSensitivity(int sensitivity, int id = 1);
 
 ```cpp
 robot.SetCollisionSensitivity(50);
-```
-
----
-
-## 错误处理设置
-
-### SetThrowOnCommandError
-
-```cpp
-void SetThrowOnCommandError(bool enable);
-```
-
-设置为 `true` 时，指令失败抛 `CodroidCommandException`；默认为 `false`，通过 `CommandResult::error_msg` 返回。
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `enable` | `bool` | -- | 是否启用异常模式 |
-
-**返回值：** 无
-
-**异常：** 无
-
-```cpp
-robot.SetThrowOnCommandError(true);
-try {
-    robot.SetDo(999, 1); // 无效端口，将抛异常
-} catch (const Codroid::CodroidCommandException& ex) {
-    std::cerr << "控制器错误: " << ex.controller_error() << std::endl;
-}
-```
-
----
-
-### ThrowOnCommandError
-
-```cpp
-bool ThrowOnCommandError() const noexcept;
-```
-
-获取当前错误处理模式。
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| -- | -- | -- | 无参 |
-
-**返回值：** `bool` -- `true` 表示异常模式，`false` 表示返回值模式
-
-**异常：** 无
-
----
-
-## 完整示例
-
-```cpp
-#include "Codroid/client.hpp"
-#include <iostream>
-
-int main() {
-    Codroid::CodroidClient robot;
-
-    try {
-        // 1. 连接、切换远程、上电
-        if (!robot.ConnectRemoteAndSwitchOn("192.168.8.136", 9001, "192.168.8.150")) {
-            std::cerr << "连接失败" << std::endl;
-            return 1;
-        }
-
-        // 2. 等待 CRI 数据（阻塞运动必需）
-        robot.WaitForCriData(5.0);
-
-        // 3. IO 操作
-        int di0 = robot.GetDi(0);
-        std::cout << "DI 0 = " << di0 << std::endl;
-        robot.SetDo(10, di0);
-
-        // 4. 寄存器
-        double reg = robot.GetRegisterValue(49100);
-        std::cout << "Register 49100 = " << reg << std::endl;
-        robot.SetRegisterValue(49100, reg + 1);
-
-        // 5. 非阻塞运动
-        robot.MovJ(Codroid::JointPoint::Degrees({0, 0, 90, 0, 90, 0}), 40, 100);
-
-        // 6. 阻塞运动
-        auto state = robot.GetRobotRealtimeState();
-        robot.MovLSync(
-            Codroid::CartesianPoint::MmDegWithRef({400, 0, 300, 180, 0, 0}, state.joint_position),
-            150, 500);
-
-        // 7. 多段路径
-        std::vector<Codroid::ClientMoveInstruction> path = {
-            Codroid::ClientMoveInstruction::MovJ(
-                Codroid::JointPoint::Degrees({0, 0, 90, 0, 90, 0}), 40, 100),
-            Codroid::ClientMoveInstruction::MovL(
-                Codroid::CartesianPoint::MmDeg({400, 0, 300, 180, 0, 0}), 150, 500)
-        };
-        robot.Move(path);
-
-        // 8. 全局变量
-        std::map<std::string, Codroid::Variable> vars = {
-            {"counter", Codroid::Variable(42, "计数器")}
-        };
-        robot.SaveGlobalVars(vars);
-
-        // 9. 运动学
-        Codroid::FKParams fk({0, 0, 90, 0, 90, 0});
-        auto pose = robot.ForwardKinematics(fk);
-
-    } catch (const Codroid::CodroidCommandException& ex) {
-        std::cerr << "指令失败: " << ex.controller_error() << std::endl;
-    } catch (const std::exception& ex) {
-        std::cerr << "错误: " << ex.what() << std::endl;
-    }
-
-    robot.Disconnect();
-    return 0;
-}
 ```

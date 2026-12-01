@@ -1,5 +1,24 @@
 # Codroid C++ SDK 版本说明
 
+## v2.1.11（2026-11-16）
+
+### 力控API更新
+
+- **力控 API**：`CodroidClient` 新增零力校准、初始化、四种工艺模式（柔顺 / 恒力 / 接触 / 搜孔）的配置与使能、运行中调参、过力保护与数据健康设置、状态读取，以及阻塞式 `DoContact` / `DoForceSearch`
+  - 请求帧为 `{"id","action","ty","db"}`，`ty = "Robot/" + action`；业务拒绝 `db.success == false` 由 SDK 映射到 `CommandResult::error_msg`
+  - 参数类型：`ForceCtrlInitParams`、`ForceComplianceParams`、`ForceConstForceParams`、`ForceContactParams`、`ForceSearchParams`、`ForceSearchPattern`、`ForceTuneParams`、`ForceOverforceProtectionParams`、`ForceDataHealthParams`
+  - 状态类型：`ClientForceControlState`、`ClientContactState`、`ClientForceSearchState`、`ClientForceCalibrationResult`
+  - 枚举：`ForceFrame`、`ForceAxisMode`、`ForceSessionState`、`ForceMode`、`ForceErrorFlags`、`ForceHealth`
+  - 底层 `CodroidController::sendActionCommand` 支持按指令自定义等待超时（零力校准自动放宽）
+- 示例：`examples_client/09_force_control.cpp`
+- 文档：`docs/09-api-reference-force-control.md`
+
+### 说明
+
+- 力控接口要求控制器已支持力控工艺包，并正确配置六维力传感器与负载
+- `Enable*` 返回成功仅表示已受理，模式是否生效须轮询 `GetForceState().state` 达到 `10`–`13`
+
+
 ## v2.1.10（2026-06-03）
 
 ### Breaking Change

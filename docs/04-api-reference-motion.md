@@ -363,10 +363,10 @@ robot.MovLSync(target, 150, 500, wait);
 ```cpp
 CommandResult PauseRobotMotion(int id = 1);
 CommandResult ResumeRobotMotion(int id = 1);
-CommandResult StopRobotMove(int id = 1);
+CommandResult StopRobotMove(int time = 0, int id = 1);
 ```
 
-暂停、恢复、停止当前运动。
+暂停、恢复、停止当前运动。`StopRobotMove` 会阻塞 `time + 255` 毫秒（`time` 为停止/减速时间，单位毫秒）。
 
 ---
 
