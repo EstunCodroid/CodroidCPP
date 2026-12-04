@@ -2184,6 +2184,7 @@ Response CodroidController::stopControl(int id){
     return sendCommand("CRI/StopControl", json(""), id);
 }
 
+// --- 版本在2.4及以上只是用1-14接口 ---
 // --- 19.1 设置碰撞灵敏度 ---
 /** 
  * @brief Set collision sensitivity
