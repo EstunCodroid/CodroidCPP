@@ -303,27 +303,27 @@ public:
      */
     Response getProjectVar(int id = 1);
 
-    // --- 5.1 初始化RS485 ---
-    /** @brief @~english Initialize the RS485 communication on the robot @~chinese 初始化机器人上的RS485通信
+    // --- 5.1 初始化末端RS485（RS485Flange/init）---
+    /** @brief @~english Initialize the end-effector RS485 communication on the robot @~chinese 初始化机器人末端的RS485通信
      * @~english
-     * @param baudrate Baud rate for RS485 communication.
-     * @param stopBit Stop bits for RS485 communication.
-     * @param dataBit Data bits for RS485 communication.
-     * @param parity Parity for RS485 communication.
+     * @param baudrate Baud rate: 2000000, 1000000, 921600, 460800, 230400, 128000, 115200,
+     *                 57600, 56000, 38400, 19200, 14400, 9600, 4800, 2400, 1200, 600, 300, 110.
+     * @param stopBit Stop bits: 1 or 2 (default 1).
+     * @param parity Parity: None (0), Odd (1), Even (2) (default None).
      * @param id Request ID.
      * @~chinese
-     * @param baudrate RS485通信的波特率。
-     * @param stopBit RS485通信的停止位。
-     * @param dataBit RS485通信的数据位。
-     * @param parity RS485通信的校验位。
+     * @param baudrate 波特率：2000000、1000000、921600、460800、230400、128000、115200、
+     *                 57600、56000、38400、19200、14400、9600、4800、2400、1200、600、300、110。
+     * @param stopBit 停止位：1 或 2（默认 1）。
+     * @param parity 校验位：None-无校验(0)、Odd-奇校验(1)、Even-偶校验(2)（默认 None）。
      * @param id 请求 ID。
      * @return @~english  Response object containing the result of the command execution.
      *         @~chinese  包含指令执行结果的响应对象。
      */
-    Response RS485init(int baudrate, RS485StopBits stopBit = RS485StopBits::One, int dataBit = 8, RS485Parity parity = RS485Parity::None, int id = 1);
+    Response RS485init(int baudrate, RS485StopBits stopBit = RS485StopBits::One, RS485Parity parity = RS485Parity::None, int id = 1);
 
-    // --- 5.2 RS485 flush ---
-    /** @brief @~english Flush the RS485 communication buffer on the robot @~chinese 清空机器人上的RS485通信缓冲区
+    // --- 5.2 清空末端RS485缓存（RS485Flange/flush）---
+    /** @brief @~english Flush the end-effector RS485 communication buffer on the robot @~chinese 清空机器人末端的RS485通信缓冲区
      * @~english
      * @param id Request ID.
      * @~chinese
@@ -333,28 +333,27 @@ public:
      */
     Response RS485flush(int id = 1);
 
-    // --- 5.3 RS485 read ---
-    /** @brief @~english Read data from the RS485 communication on the robot @~chinese 从机器人上的RS485通信读取数据
+    // --- 5.3 读取末端RS485数据（RS485Flange/read）---
+    /** @brief @~english Read data from the end-effector RS485 communication on the robot @~chinese 从机器人末端的RS485通信读取数据
      * @~english
-     * @param length Number of bytes to read.
-     * @param timeout Timeout for the read operation.
+     * @param length Number of bytes to read, 1~250.
      * @param id Request ID.
      * @~chinese
-     * @param length 要读取的字节数。
-     * @param timeout 读取操作的超时时间。
+     * @param length 要读取的字节数，1~250。
      * @param id 请求 ID。
-     * @return @~english  Response object containing the result of the command execution.
-     *         @~chinese  包含指令执行结果的响应对象。
+     * @return @~english  Response whose `db` is an array of unsigned byte values;
+     *         an empty array means the read failed.
+     *         @~chinese  响应中的 `db` 为每个字节无符号整数值组成的数组；读取失败时返回空数组。
      */
-    Response RS485read(int length,int timeout = 5000, int id = 1);
+    Response RS485read(int length, int id = 1);
 
-    // --- 5.4 RS485 write ---
-    /** @brief @~english Write data to the RS485 communication on the robot @~chinese 向机器人上的RS485通信写入数据
+    // --- 5.4 写入末端RS485数据（RS485Flange/write）---
+    /** @brief @~english Write data to the end-effector RS485 communication on the robot @~chinese 向机器人末端的RS485通信写入数据
      * @~english
-     * @param data Data to write.
+     * @param data Data to write; each element is an unsigned byte value (0~255).
      * @param id Request ID.
      * @~chinese
-     * @param data 要写入的数据。
+     * @param data 要发送的数据，每个元素为字节的无符号整数值（0~255）。
      * @param id 请求 ID。
      * @return @~english  Response object containing the result of the command execution.
      *         @~chinese  包含指令执行结果的响应对象。

@@ -3580,7 +3580,9 @@ auto result = robot.CposToCpos({400,200,500,180,0,90},
 
 ---
 
-## RS485 Communication (v2.1.10+)
+## End-Effector RS485 Communication (v2.1.10+)
+
+Protocol endpoints: `RS485Flange/init`, `RS485Flange/flush`, `RS485Flange/read`, `RS485Flange/write`.
 
 ### Rs485Init
 
@@ -3589,7 +3591,7 @@ CommandResult Rs485Init(int baudrate, RS485StopBits stopBit = RS485StopBits::One
                         RS485Parity parity = RS485Parity::None, int id = 1);
 ```
 
-Initialize end-effector RS485 communication.
+Initialize end-effector RS485 communication (`RS485Flange/init`). Supported baud rates: 2000000, 1000000, 921600, 460800, 230400, 128000, 115200, 57600, 56000, 38400, 19200, 14400, 9600, 4800, 2400, 1200, 600, 300, 110. `stopBit` is 1 or 2 (default 1); `parity` is `None` (0), `Odd` (1), or `Even` (2) (default `None`).
 
 ### Rs485Flush
 
@@ -3597,15 +3599,15 @@ Initialize end-effector RS485 communication.
 CommandResult Rs485Flush(int id = 1);
 ```
 
-Flush RS485 read buffer.
+Flush the end-effector RS485 read buffer (`RS485Flange/flush`).
 
 ### Rs485Read
 
 ```cpp
-nlohmann::json Rs485Read(int length, int timeout = 5000, int id = 1);
+nlohmann::json Rs485Read(int length, int id = 1);
 ```
 
-Read RS485 data. `length` max 128 bytes, `timeout` max 3000ms.
+Read end-effector RS485 data (`RS485Flange/read`). `length` is 1–250 bytes. The returned `db` is an array of unsigned byte values; an empty array means the read failed.
 
 ### Rs485Write
 
@@ -3613,12 +3615,12 @@ Read RS485 data. `length` max 128 bytes, `timeout` max 3000ms.
 CommandResult Rs485Write(const std::vector<uint8_t>& data, int id = 1);
 ```
 
-Write RS485 data. `data` max 127 bytes.
+Write end-effector RS485 data (`RS485Flange/write`). Each element is an unsigned byte value (0–255).
 
 ```cpp
 robot.Rs485Init(115200, Codroid::RS485StopBits::One, Codroid::RS485Parity::None);
 robot.Rs485Flush();
-auto data = robot.Rs485Read(7, 1000);
+auto data = robot.Rs485Read(7);  // 1~250 bytes; empty array means read failed
 robot.Rs485Write({0x01, 0x03, 0x00, 0x00, 0x00, 0x01, 0x84, 0x0A});
 ```
 

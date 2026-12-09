@@ -1,5 +1,16 @@
 # Codroid C++ SDK 版本说明
 
+## 未发布
+
+### RS485 API 对齐《远程模式接口说明》2.2.4 末端 485 接口
+
+- **Breaking Change**：末端 RS485 协议切换为 `RS485Flange/*`
+  - `RS485init` / `Rs485Init`：移除 `dataBit` 参数，请求改为 `RS485Flange/init`（`baudrate`、`stopBit`、`parity`）
+  - `RS485read` / `Rs485Read`：移除 `timeout` 参数，`length` 范围改为 1~250 字节；返回 `db` 为字节值数组，空数组表示读取失败
+  - `RS485flush` / `Rs485Flush`：请求改为 `RS485Flange/flush`
+  - `RS485write` / `Rs485Write`：请求改为 `RS485Flange/write`，移除 127 字节长度限制
+- 示例 `examples/05_rs485.cpp` 已按新接口更新
+
 ## v2.1.11（2026-11-16）
 
 ### 力控API更新

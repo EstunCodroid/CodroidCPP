@@ -309,13 +309,15 @@ auto result = robot.CposToCpos({400,200,500,180,0,90},
 auto pose = robot.CposToCposPose(CartesianPoint::MmDeg({400,200,500,180,0,90}), ...);
 ```
 
-### RS485 通信（v2.1.7+）
+### 末端 RS485 通信（v2.1.7+）
+
+协议接口：`RS485Flange/init`、`RS485Flange/flush`、`RS485Flange/read`、`RS485Flange/write`。
 
 ```cpp
 robot.Rs485Init(115200, Codroid::RS485StopBits::One, Codroid::RS485Parity::None);
 robot.Rs485Flush();
-auto data = robot.Rs485Read(7, 1000);  // 读 7 字节，超时 1 秒
-robot.Rs485Write({0x01, 0x03, 0x00, 0x00, 0x00, 0x01, 0x84, 0x0A});
+auto data = robot.Rs485Read(7);  // 读 7 字节（1~250），返回字节值数组，空数组表示读取失败
+robot.Rs485Write({0x01, 0x03, 0x00, 0x00, 0x00, 0x01, 0x84, 0x0A});  // 每个元素为 0~255 的字节值
 ```
 
 ### 运动控制

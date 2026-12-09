@@ -3574,7 +3574,9 @@ auto result = robot.CposToCpos({400,200,500,180,0,90},
 
 ---
 
-## RS485 通信（v2.1.10+）
+## 末端 RS485 通信（v2.1.10+）
+
+协议接口：`RS485Flange/init`、`RS485Flange/flush`、`RS485Flange/read`、`RS485Flange/write`。
 
 ### Rs485Init
 
@@ -3583,7 +3585,7 @@ CommandResult Rs485Init(int baudrate, RS485StopBits stopBit = RS485StopBits::One
                         RS485Parity parity = RS485Parity::None, int id = 1);
 ```
 
-初始化末端 RS485 通信。
+初始化末端 RS485 通信（`RS485Flange/init`）。支持的波特率：2000000、1000000、921600、460800、230400、128000、115200、57600、56000、38400、19200、14400、9600、4800、2400、1200、600、300、110。`stopBit` 为 1 或 2（默认 1）；`parity` 为 `None`(0)、`Odd`(1) 或 `Even`(2)（默认 `None`）。
 
 ### Rs485Flush
 
@@ -3591,15 +3593,15 @@ CommandResult Rs485Init(int baudrate, RS485StopBits stopBit = RS485StopBits::One
 CommandResult Rs485Flush(int id = 1);
 ```
 
-清空 RS485 读取缓冲区。
+清空末端 RS485 读取缓冲区（`RS485Flange/flush`）。
 
 ### Rs485Read
 
 ```cpp
-nlohmann::json Rs485Read(int length, int timeout = 5000, int id = 1);
+nlohmann::json Rs485Read(int length, int id = 1);
 ```
 
-读取 RS485 数据。`length` 最大 128 字节，`timeout` 最大 3000ms。
+读取末端 RS485 数据（`RS485Flange/read`）。`length` 范围 1~250 字节。返回的 `db` 为每个字节无符号整数值组成的数组；空数组表示读取失败。
 
 ### Rs485Write
 
@@ -3607,12 +3609,12 @@ nlohmann::json Rs485Read(int length, int timeout = 5000, int id = 1);
 CommandResult Rs485Write(const std::vector<uint8_t>& data, int id = 1);
 ```
 
-写入 RS485 数据。`data` 最大 127 字节。
+写入末端 RS485 数据（`RS485Flange/write`）。每个元素为字节的无符号整数值（0~255）。
 
 ```cpp
 robot.Rs485Init(115200, Codroid::RS485StopBits::One, Codroid::RS485Parity::None);
 robot.Rs485Flush();
-auto data = robot.Rs485Read(7, 1000);
+auto data = robot.Rs485Read(7);  // 1~250 字节；空数组表示读取失败
 robot.Rs485Write({0x01, 0x03, 0x00, 0x00, 0x00, 0x01, 0x84, 0x0A});
 ```
 

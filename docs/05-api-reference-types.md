@@ -506,11 +506,11 @@ struct RelativePoseParams {
 
 ### RS485Parity / RS485StopBits
 
-RS485 串口配置。
+末端 RS485 串口配置（对应 `RS485Flange/init`）。`stopBit` 默认 `One`，`parity` 默认 `None`。
 
 ```cpp
-enum class RS485Parity : int { None = 0, Odd = 1, Even = 2 };
-enum class RS485StopBits : int { One = 1, Two = 2 };
+enum class RS485Parity : int { None = 0, Odd = 1, Even = 2 };  // 无 / 奇 / 偶校验
+enum class RS485StopBits : int { One = 1, Two = 2 };           // 1 / 2 位停止位
 ```
 
 ---

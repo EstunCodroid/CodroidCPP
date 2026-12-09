@@ -1295,17 +1295,17 @@ nlohmann::json CodroidClient::GetProjectVar(int id) {
 // --- 5. RS485 ---
 
 CommandResult CodroidClient::Rs485Init(int baudrate, RS485StopBits stopBit, RS485Parity parity, int id) {
-    return to_client_result(impl_->controller.RS485init(baudrate, stopBit, 8, parity, id));
+    return to_client_result(impl_->controller.RS485init(baudrate, stopBit, parity, id));
 }
 
 CommandResult CodroidClient::Rs485Flush(int id) {
     return to_client_result(impl_->controller.RS485flush(id));
 }
 
-nlohmann::json CodroidClient::Rs485Read(int length, int timeout, int id) {
-    Response r = impl_->controller.RS485read(length, timeout, id);
+nlohmann::json CodroidClient::Rs485Read(int length, int id) {
+    Response r = impl_->controller.RS485read(length, id);
     if (impl_->controller.getThrowOnCommandError() && !r.error_msg.empty()) {
-        throw CodroidCommandException(r.id, "EC2RS485/read", r.error_msg, r.raw_json);
+        throw CodroidCommandException(r.id, "RS485Flange/read", r.error_msg, r.raw_json);
     }
     return r.db;
 }

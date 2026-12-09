@@ -1111,51 +1111,59 @@ Response CodroidController::getProjectVar(int id) {
     return sendCommand("project/getVars", json::object(), id);
 };
 
-// --- 5.1 初始化RS485 ---
-/** 
- * @brief Initialize RS485 communication
- *        初始化RS485通信
- * 
+// --- 5.1 初始化末端RS485（RS485Flange/init）---
+/**
+ * @brief Initialize end-effector RS485 communication
+ *        初始化末端RS485通信
+ *
  * @param baudrate Baud rate / 波特率
  * @param stopBit Stop bits / 停止位
- * @param dataBit Data bits / 数据位
  * @param parity Parity / 校验位
  * @param id Request ID / 请求ID
  * @return Response Standard response / 标准响应
  */
-Response CodroidController::RS485init(int baudrate,  RS485StopBits stopBit, int dataBit,RS485Parity parity, int id) {
+Response CodroidController::RS485init(int baudrate, RS485StopBits stopBit, RS485Parity parity, int id) {
     json db;
     db["baudrate"] = baudrate;
     db["stopBit"] = static_cast<int>(stopBit);
-    db["dataBit"] = dataBit;
     db["parity"] = static_cast<int>(parity);
-    return sendCommand("EC2RS485/init", db, id);
+    return sendCommand("RS485Flange/init", db, id);
 }
 
-// --- 5.2 RS485 flush ---
+// --- 5.2 清空末端RS485缓存（RS485Flange/flush）---
 /**
- * @brief Flush RS485 buffers / 刷新RS485缓冲区
+ * @brief Flush end-effector RS485 buffers / 清空末端RS485缓冲区
  * @param id Request ID / 请求ID
  * @return Response Standard response / 标准响应
  */
 Response CodroidController::RS485flush(int id) {
-    return sendCommand("EC2RS485/flushReadBuffer", json::object(), id);
+    return sendCommand("RS485Flange/flush", json::object(), id);
 };
 
-// --- 5.3 RS485 read ---
+// --- 5.3 读取末端RS485数据（RS485Flange/read）---
 /**
- * @brief Read data from RS485 / 从RS485读取数据
+ * @brief Read data from end-effector RS485 / 从末端RS485读取数据
+ * @param length Number of bytes to read, 1~250 / 要读取的字节数，1~250
  * @param id Request ID / 请求ID
  * @return Response Standard response / 标准响应
+ *         db is an array of byte values; empty array means read failed /
+ *         db 为字节值数组，空数组表示读取失败
  */
-Response CodroidController::RS485read(int length, int timeout, int id) {
+Response CodroidController::RS485read(int length, int id) {
+    if (length < 1 || length > 250) {
+        Response errResp;
+        errResp.id = id;
+        errResp.ty = "RS485Flange/read";
+        errResp.error_msg = "RS485 read failed: Length must be in range 1~250 bytes (Current value: " + std::to_string(length) + ")";
+        return errResp;
+    }
+
     json db;
     db["length"] = length;
-    db["timeout"] = timeout;
-    return sendCommand("EC2RS485/read", db, id);
+    return sendCommand("RS485Flange/read", db, id);
 }
 
-// --- 5.4 RS485 write ---
+// --- 5.4 写入末端RS485数据（RS485Flange/write）---
 /**
  * @brief RS485 Write Data / RS485 写入数据
  * @param[in] data Vector of bytes to send / 要发送的字节数组 (uint8_t)
@@ -1163,28 +1171,20 @@ Response CodroidController::RS485read(int length, int timeout, int id) {
  * @return Response Standard response / 标准响应
  */
 Response CodroidController::RS485write(const std::vector<uint8_t>& data, int id) {
-    // 1. 长度校验：协议规定最大长度为 127
-    if (data.size() > 127) {
-        Response errResp;
-        errResp.id = id;
-        errResp.error_msg = "RS485 write failed: Data length exceeds maximum limit of 127 bytes (Current size: " + std::to_string(data.size()) + ")";
-        return errResp;
-    }
-
-    // 2. 检查数据是否为空
+    // 检查数据是否为空
     if (data.empty()) {
         Response errResp;
         errResp.id = id;
+        errResp.ty = "RS485Flange/write";
         errResp.error_msg = "RS485 write failed: Data is empty";
         return errResp;
     }
 
-    // 3. 构建 db
-    // nlohmann::json 可以直接将 std::vector 转换为 JSON 数组 [val1, val2, ...]
+    // 构建 db：nlohmann::json 可以直接将 std::vector 转换为 JSON 数组 [val1, val2, ...]
     // 此时 db 就是 [2, 10]，而不是 {"data": [2, 10]}
-    json db = data; 
+    json db = data;
 
-    return sendCommand("EC2RS485/write", db, id);
+    return sendCommand("RS485Flange/write", db, id);
 }
 
 // --- 10.1 正解接口 ---

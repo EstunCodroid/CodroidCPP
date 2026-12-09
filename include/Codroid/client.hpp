@@ -831,16 +831,16 @@ public:
     /** @brief 获取当前工程变量值。 */
     nlohmann::json GetProjectVar(int id = 1);
 
-    // --- 5. RS485（对齐 C#）---
+    // --- 5. 末端 RS485（RS485Flange/*）---
 
-    /** @brief 初始化 RS485 通信。 */
+    /** @brief 初始化末端 RS485 通信（stopBit 默认 1，parity 默认无校验）。 */
     CommandResult Rs485Init(int baudrate, RS485StopBits stopBit = RS485StopBits::One,
                             RS485Parity parity = RS485Parity::None, int id = 1);
-    /** @brief 清空 RS485 读取缓冲区。 */
+    /** @brief 清空末端 RS485 读取缓冲区。 */
     CommandResult Rs485Flush(int id = 1);
-    /** @brief 读取 RS485 数据。 */
-    nlohmann::json Rs485Read(int length, int timeout = 5000, int id = 1);
-    /** @brief 写入 RS485 数据。 */
+    /** @brief 读取末端 RS485 数据，length 范围 1~250；返回字节值数组，空数组表示读取失败。 */
+    nlohmann::json Rs485Read(int length, int id = 1);
+    /** @brief 写入末端 RS485 数据，每个元素为字节值 0~255。 */
     CommandResult Rs485Write(const std::vector<uint8_t>& data, int id = 1);
 
     // --- 10. 运动学（对齐 C#）---
